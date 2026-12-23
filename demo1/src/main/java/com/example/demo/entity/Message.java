@@ -1,43 +1,17 @@
 package com.example.demo.entity;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
 // 买家与卖家围绕某件商品的沟通消息
-@Entity
-@Table(name = "messages", indexes = {
-        @Index(name = "idx_messages_goods", columnList = "goods_id"),
-        @Index(name = "idx_messages_from", columnList = "from_user_id"),
-        @Index(name = "idx_messages_to", columnList = "to_user_id")
-})
-@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
 public class Message {
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "goods_id")
     private Long goodsId;
-
     private String goodsTitle;
-
-    @Column(name = "from_user_id")
     private Long fromUserId;
-
-    @Column(name = "to_user_id")
     private Long toUserId;
-
-    @Column(length = 1000)
     private String content;
-
-    @Column(name = "created_at")
     private LocalDateTime createdAt;
-
-    @PrePersist
-    protected void onCreate() {
-        createdAt = LocalDateTime.now();
-    }
 
     public Long getId() {
         return id;

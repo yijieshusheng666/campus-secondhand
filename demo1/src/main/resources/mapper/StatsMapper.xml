@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.StatsMapper">
+
+    <select id="countUsers" resultType="long">
+        SELECT COUNT(*) FROM users
+    </select>
+
+    <select id="countVerifiedUsers" resultType="long">
+        SELECT COUNT(*) FROM users WHERE verified = TRUE
+    </select>
+
+    <select id="countCategories" resultType="long">
+        SELECT COUNT(*) FROM categories
+    </select>
+
+    <select id="goodsByCategory" resultType="map">
+        SELECT IFNULL(category, '未分类') AS name, COUNT(*) AS value
+        FROM goods
+        GROUP BY IFNULL(category, '未分类')
+        ORDER BY value DESC
+    </select>
+
+    <select id="goodsByStatus" resultType="map">
+        SELECT IFNULL(status, '未知') AS name, COUNT(*) AS value
+        FROM goods
+        GROUP BY IFNULL(status, '未知')
+        ORDER BY value DESC
+    </select>
+
+    <select id="ordersByStatus" resultType="map">
+        SELECT IFNULL(status, '未知') AS name, COUNT(*) AS value
+        FROM orders
+        GROUP BY IFNULL(status, '未知')
+        ORDER BY value DESC
+    </select>
+
+    <select id="orderSummary" resultType="map">
+        SELECT COUNT(*) AS totalCount,
+               COALESCE(SUM(CASE WHEN status = '已完成' THEN 1 ELSE 0 END), 0) AS completedCount,
+               COALESCE(SUM(goods_price), 0) AS totalAmount,
+               COALESCE(SUM(CASE WHEN status = '已完成' THEN goods_price ELSE 0 END), 0) AS completedAmount
+        FROM orders
+    </select>
+
+    <select id="goodsPriceSummary" resultType="map">
+        SELECT MIN(price) AS minPrice,
+               MAX(price) AS maxPrice,
+               ROUND(AVG(price), 2) AS avgPrice
+        FROM goods
+        WHERE price IS NOT NULL
+    </select>
+</mapper>

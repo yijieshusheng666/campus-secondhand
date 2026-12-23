@@ -1,5 +1,6 @@
 package com.example.demo.controller;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,9 +19,9 @@ import com.example.demo.auth.AuthContext;
 import com.example.demo.entity.Goods;
 import com.example.demo.entity.Message;
 import com.example.demo.entity.User;
-import com.example.demo.repository.GoodsRepository;
-import com.example.demo.repository.MessageRepository;
-import com.example.demo.repository.UserRepository;
+import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.mapper.MessageMapper;
+import com.example.demo.mapper.UserMapper;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
 
@@ -30,13 +31,13 @@ import com.example.demo.web.RequestUtils;
 public class MessageController {
 
     @Autowired
-    private MessageRepository messageRepository;
+    private MessageMapper messageMapper;
 
     @Autowired
-    private GoodsRepository goodsRepository;
+    private GoodsMapper goodsMapper;
 
     @Autowired
-    private UserRepository userRepository;
+    private UserMapper userMapper;
 
     // 发送一条消息。发件人取自 token：从前读 body 里的 fromUserId，等于可以冒名给别人发消息
     @PostMapping
@@ -55,7 +56,7 @@ public class MessageController {
             return ResponseEntity.badRequest().body(ApiResponses.fail("不能给自己发送消息"));
         }
 
-        Goods goods = goodsRepository.findById(goodsId).orElse(null);
+        Goods goods = goodsMapper.findById(goodsId);
         if (goods == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("商品不存在"));
         }
@@ -66,7 +67,8 @@ public class MessageController {
         msg.setFromUserId(fromUserId);
         msg.setToUserId(toUserId);
         msg.setContent(content);
-        messageRepository.save(msg);
+        msg.setCreatedAt(LocalDateTime.now());
+        messageMapper.insert(msg);
 
         return ResponseEntity.ok(ApiResponses.ok("已发送"));
     }
@@ -77,14 +79,14 @@ public class MessageController {
     public List<Message> conversation(@RequestParam Long goodsId,
                                       @RequestParam Long peerId) {
         Long userId = AuthContext.requireUserId();
-        return messageRepository.findConversation(goodsId, userId, peerId);
+        return messageMapper.findConversation(goodsId, userId, peerId);
     }
 
     // 我的会话列表：按（商品 + 对方）聚合，每个会话只保留最新一条消息
     @GetMapping("/conversations")
     public List<Map<String, Object>> conversations() {
         Long userId = AuthContext.requireUserId();
-        List<Message> all = messageRepository.findByFromUserIdOrToUserIdOrderByCreatedAtDesc(userId, userId);
+        List<Message> all = messageMapper.findByUserId(userId);
 
         Map<String, Map<String, Object>> grouped = new LinkedHashMap<>();
         for (Message m : all) {
@@ -97,7 +99,7 @@ public class MessageController {
             item.put("goodsId", m.getGoodsId());
             item.put("goodsTitle", m.getGoodsTitle());
             item.put("peerId", peerId);
-            User peer = userRepository.findById(peerId).orElse(null);
+            User peer = userMapper.findById(peerId);
             item.put("peerName", peer != null ? peer.getUsername() : "未知用户");
             item.put("lastContent", m.getContent());
             item.put("lastTime", m.getCreatedAt());

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.ReviewMapper">
+
+    <sql id="cols">
+        id, order_id, goods_id, reviewer_id, reviewee_id, role, score, content, created_at
+    </sql>
+
+    <select id="findByRevieweeId" resultType="com.example.demo.entity.Review">
+        SELECT <include refid="cols"/> FROM reviews
+        WHERE reviewee_id = #{userId}
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <select id="findByReviewerId" resultType="com.example.demo.entity.Review">
+        SELECT <include refid="cols"/> FROM reviews
+        WHERE reviewer_id = #{userId}
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <select id="findByGoodsId" resultType="com.example.demo.entity.Review">
+        SELECT <include refid="cols"/> FROM reviews
+        WHERE goods_id = #{goodsId}
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <select id="countByRevieweeId" resultType="int">
+        SELECT COUNT(*) FROM reviews WHERE reviewee_id = #{userId}
+    </select>
+
+    <select id="avgScoreByRevieweeId" resultType="java.lang.Double">
+        SELECT AVG(score) FROM reviews WHERE reviewee_id = #{userId}
+    </select>
+
+    <select id="countByOrderIdAndReviewerId" resultType="int">
+        SELECT COUNT(*) FROM reviews WHERE order_id = #{orderId} AND reviewer_id = #{reviewerId}
+    </select>
+
+    <insert id="insert" parameterType="com.example.demo.entity.Review" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO reviews (order_id, goods_id, reviewer_id, reviewee_id, role, score, content, created_at)
+        VALUES (#{orderId}, #{goodsId}, #{reviewerId}, #{revieweeId}, #{role}, #{score}, #{content}, #{createdAt})
+    </insert>
+</mapper>

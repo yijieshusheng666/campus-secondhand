@@ -1,19 +1,13 @@
 package com.example.demo.entity;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
-@Entity
-@Table(name = "users",
-       // 登录与注册都按 stuid 查，之前是全表扫；唯一约束顺带堵住
-       // 「同一学号并发注册写入两行」——那个竞态原本只靠应用层 check-then-insert 挡着
-       uniqueConstraints = @UniqueConstraint(name = "uk_users_stuid", columnNames = "stuid"))
-@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
+/**
+ * 用户。角色只有 user / admin 两种；
+ * 买家、卖家不是账号角色，而是同一普通用户在交易中的身份。
+ */
 public class User {
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
     private String username;
@@ -26,18 +20,16 @@ public class User {
     private Boolean verified;
     private LocalDateTime verifiedAt;
 
-    // B4 纠纷仲裁：只有 role = admin 的账号可以裁决纠纷
+    // B4 纠纷仲裁：只有 role = admin 的账号可以进入管理端
     private String role;
 
     // 头像：只允许用内置的 4 张（白名单见 UserController.AVATARS），为空时前端回退成昵称首字
     private String avatar;
 
-    private LocalDateTime createdAt;
+    // 账号状态：被管理员禁用后不能登录，已签发的 token 也会在拦截器里失效
+    private Boolean enabled = true;
 
-    @PrePersist
-    protected void onCreate() {
-        createdAt = LocalDateTime.now();
-    }
+    private LocalDateTime createdAt;
 
     public Long getId() {
         return id;
@@ -111,6 +103,15 @@ public class User {
 
     public void setAvatar(String avatar) {
         this.avatar = avatar;
+    }
+
+    /** 老数据 enabled 为 null，按启用处理。 */
+    public Boolean getEnabled() {
+        return enabled == null || enabled;
+    }
+
+    public void setEnabled(Boolean enabled) {
+        this.enabled = enabled == null || enabled;
     }
 
     public boolean isAdmin() {

@@ -1,44 +1,37 @@
 package com.example.demo.controller;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.example.demo.entity.Goods;
+import com.example.demo.entity.GoodsAuditLog;
 import com.example.demo.entity.Order;
 import com.example.demo.entity.User;
-import com.example.demo.repository.OrderRepository;
-import com.example.demo.repository.UserRepository;
+import com.example.demo.mapper.GoodsAuditLogMapper;
+import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.mapper.OrderMapper;
+import com.example.demo.mapper.StatsMapper;
+import com.example.demo.mapper.UserMapper;
 import com.example.demo.web.ApiResponses;
 
 /**
- * 管理端跨域查询：用户总览、全量订单。
- *
- * <p>为什么单独一个 Controller 而不是塞进 {@link UserController}/{@link OrderController}：
- * 那两个是「用户操作自己的数据」，接口都以 userId 为入口；而管理端要的是
- * 全站维度的只读视图，入参和语义都不同，混在一起会让两边都难读。
+ * 管理端跨域查询：用户总览、全量订单、全量商品、平台统计。
  *
  * <p>鉴权：整个类挂在 {@code /api/admin/**} 下，由
- * {@link com.example.demo.auth.AuthInterceptor} 统一要求 {@code role=admin}，
- * 本类内部不再（也不应）自己做任何鉴权判断。
+ * {@link com.example.demo.auth.AuthInterceptor} 统一要求 {@code role=admin}。</p>
  *
- * <p>⚠️ 两个约定，改动时务必保留：
- * <ol>
- *   <li><b>密码绝不出现在响应里</b>。{@link User} 实体带 password 字段，
- *       直接返回实体等于把全站密码明文发给浏览器。这里逐字段组装视图，
- *       新增 User 字段时也要想清楚要不要给管理端看，别图省事返回整个 user。</li>
- *   <li><b>这是只读接口</b>，不提供改角色的入口。访问控制目前只有拦截器这一层，
- *       还没有操作审计；要新增「改角色」这类写接口，必须先补上审计留痕，
- *       否则管理员账号一旦被盗用就查不到是谁提的权。</li>
- * </ol>
+ * <p>⚠️ 密码绝不出现在响应里：用户视图逐字段白名单组装，不直接返回实体。</p>
  */
 @RestController
 @RequestMapping("/api/admin")
@@ -49,10 +42,19 @@ public class AdminQueryController {
     private static final int DEFAULT_LIMIT = 100;
 
     @Autowired
-    private UserRepository userRepository;
+    private UserMapper userMapper;
 
     @Autowired
-    private OrderRepository orderRepository;
+    private OrderMapper orderMapper;
+
+    @Autowired
+    private GoodsMapper goodsMapper;
+
+    @Autowired
+    private GoodsAuditLogMapper auditLogMapper;
+
+    @Autowired
+    private StatsMapper statsMapper;
 
     /**
      * 用户总览。支持按昵称 / 学号模糊搜，以及按角色、实名状态过滤。
@@ -63,42 +65,19 @@ public class AdminQueryController {
             @RequestParam(required = false) String role,
             @RequestParam(required = false) Boolean verified,
             @RequestParam(defaultValue = "" + DEFAULT_LIMIT) int limit) {
-        String key = kw == null ? "" : kw.trim().toLowerCase();
         int cap = Math.min(Math.max(limit, 1), MAX_LIMIT);
+        List<User> found = userMapper.search(
+                kw == null ? "" : kw.trim(), role, verified, cap);
 
         List<Map<String, Object>> rows = new ArrayList<>();
-        // findAll 而不是自定义 @Query：这里只需要昵称/学号这种"包含"匹配，
-        // 而 User 实体在内存里本来就不大，加派生查询反而多一处要维护的 SQL。
-        List<User> all = userRepository.findAll(Sort.by(Sort.Direction.DESC, "id"));
-        for (User u : all) {
-            if (!key.isEmpty()) {
-                String name = nullToEmpty(u.getUsername()).toLowerCase();
-                String stuid = nullToEmpty(u.getStuid()).toLowerCase();
-                if (!name.contains(key) && !stuid.contains(key)) {
-                    continue;
-                }
-            }
-            if (role != null && !role.isBlank() && !role.equalsIgnoreCase(nullToEmpty(u.getRole()))) {
-                continue;
-            }
-            if (verified != null && !verified.equals(Boolean.TRUE.equals(u.getVerified()))) {
-                continue;
-            }
+        for (User u : found) {
             rows.add(userView(u));
-            if (rows.size() >= cap) {
-                break;
-            }
         }
         return ResponseEntity.ok(ApiResponses.ok("ok", Map.of("total", rows.size(), "data", rows)));
     }
 
     /**
      * 全量订单。支持按状态过滤 + 按商品名 / 订单号 / 买家名模糊搜。
-     *
-     * <p>Order 实体只存了 buyerName，没有 sellerName —— 要展示卖家名就得再查一次
-     * users 表。这里没有做这层补全：管理端列表目前展示「买家 + 卖家 ID」，
-     * 够定位问题；如果后面确实要显示卖家昵称，正确做法是在这里按 sellerId
-     * 批量查一次 User 做映射，而不是在循环里逐个 getById（N+1）。</p>
      */
     @GetMapping("/orders")
     public ResponseEntity<?> orders(
@@ -108,9 +87,14 @@ public class AdminQueryController {
         String key = kw == null ? "" : kw.trim().toLowerCase();
         int cap = Math.min(Math.max(limit, 1), MAX_LIMIT);
 
+        // 卖家昵称一次查出来做映射，避免循环里逐个 getById（N+1）
+        Map<Long, String> names = new HashMap<>();
+        for (User u : userMapper.findAll()) {
+            names.put(u.getId(), u.getUsername());
+        }
+
         List<Map<String, Object>> rows = new ArrayList<>();
-        List<Order> all = orderRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt"));
-        for (Order o : all) {
+        for (Order o : orderMapper.findAll()) {
             if (status != null && !status.isBlank() && !status.equalsIgnoreCase(nullToEmpty(o.getStatus()))) {
                 continue;
             }
@@ -122,12 +106,89 @@ public class AdminQueryController {
                     continue;
                 }
             }
-            rows.add(orderView(o));
+            rows.add(orderView(o, names.get(o.getSellerId())));
             if (rows.size() >= cap) {
                 break;
             }
         }
         return ResponseEntity.ok(ApiResponses.ok("ok", Map.of("total", rows.size(), "data", rows)));
+    }
+
+    /**
+     * 全量商品（所有状态，含待审核 / 未通过 / 已下架 / 已售）。
+     */
+    @GetMapping("/goods")
+    public ResponseEntity<?> goods(
+            @RequestParam(required = false) String kw,
+            @RequestParam(required = false) String category,
+            @RequestParam(required = false) String status) {
+        List<Goods> rows = goodsMapper.searchAdmin(
+                kw == null ? "" : kw.trim(), category, status);
+        return ResponseEntity.ok(ApiResponses.ok("ok", Map.of("total", rows.size(), "data", rows)));
+    }
+
+    /** 某件商品的审核记录。 */
+    @GetMapping("/goods/{id}/audits")
+    public ResponseEntity<?> goodsAudits(@PathVariable Long id) {
+        Map<Long, String> names = new HashMap<>();
+        for (User u : userMapper.findAll()) {
+            names.put(u.getId(), u.getUsername());
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (GoodsAuditLog log : auditLogMapper.findByGoodsId(id)) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", log.getId());
+            row.put("goodsId", log.getGoodsId());
+            row.put("action", log.getAction());
+            row.put("reason", log.getReason());
+            row.put("adminName", names.getOrDefault(log.getAdminId(), "平台"));
+            row.put("createdAt", log.getCreatedAt());
+            rows.add(row);
+        }
+        return ResponseEntity.ok(ApiResponses.ok("ok", Map.of("total", rows.size(), "data", rows)));
+    }
+
+    /** 平台数据统计：用户 / 商品 / 订单三个维度。 */
+    @GetMapping("/stats/overview")
+    public ResponseEntity<?> statsOverview() {
+        Map<String, Object> data = new LinkedHashMap<>();
+
+        Map<String, Object> users = new LinkedHashMap<>();
+        users.put("total", userMapper.countAll());
+        users.put("verified", userMapper.countVerified());
+        users.put("admins", userMapper.countAdmins());
+        data.put("users", users);
+
+        List<Map<String, Object>> goodsByStatus = statsMapper.goodsByStatus();
+        List<Map<String, Object>> goodsByCategory = statsMapper.goodsByCategory();
+        Map<String, Object> goods = new LinkedHashMap<>();
+        goods.put("total", goodsMapper.countAll());
+        goods.put("onSale", countOf(goodsByStatus, Goods.STATUS_ON_SALE));
+        goods.put("pending", countOf(goodsByStatus, Goods.STATUS_PENDING));
+        goods.put("offShelf", countOf(goodsByStatus, Goods.STATUS_OFF));
+        goods.put("sold", countOf(goodsByStatus, Goods.STATUS_SOLD));
+        goods.put("rejected", countOf(goodsByStatus, Goods.STATUS_REJECTED));
+        goods.put("byStatus", goodsByStatus);
+        goods.put("byCategory", goodsByCategory);
+        goods.put("price", statsMapper.goodsPriceSummary());
+        data.put("goods", goods);
+
+        Map<String, Object> orders = new LinkedHashMap<>(statsMapper.orderSummary());
+        orders.put("byStatus", statsMapper.ordersByStatus());
+        data.put("orders", orders);
+
+        data.put("categoryCount", statsMapper.countCategories());
+        return ResponseEntity.ok(ApiResponses.ok("ok", data));
+    }
+
+    private long countOf(List<Map<String, Object>> rows, String name) {
+        for (Map<String, Object> row : rows) {
+            if (name.equals(String.valueOf(row.get("name")))) {
+                Object value = row.get("value");
+                return value instanceof Number n ? n.longValue() : 0L;
+            }
+        }
+        return 0L;
     }
 
     /** 用户视图：白名单组装，明确不含 password。 */
@@ -142,11 +203,12 @@ public class AdminQueryController {
         m.put("verified", Boolean.TRUE.equals(u.getVerified()));
         m.put("role", nullToEmpty(u.getRole()));
         m.put("avatar", u.getAvatar());
+        m.put("enabled", Boolean.TRUE.equals(u.getEnabled()));
         m.put("createdAt", u.getCreatedAt());
         return m;
     }
 
-    private Map<String, Object> orderView(Order o) {
+    private Map<String, Object> orderView(Order o, String sellerName) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", o.getId());
         m.put("goodsTitle", o.getGoodsTitle());
@@ -154,6 +216,7 @@ public class AdminQueryController {
         m.put("buyerId", o.getBuyerId());
         m.put("buyerName", o.getBuyerName());
         m.put("sellerId", o.getSellerId());
+        m.put("sellerName", sellerName == null ? "" : sellerName);
         m.put("status", o.getStatus());
         m.put("escrowStatus", o.getEscrowStatus());
         m.put("createdAt", o.getCreatedAt());

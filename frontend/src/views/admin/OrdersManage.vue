@@ -10,10 +10,11 @@
  * 风险比收益大得多。</p>
  */
 import { ref, computed, onMounted } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '../../api'
 import { ORDER_STATUS_ICON, iconUrl } from '../../icons'
 
-const STATUSES = ['待付款', '待发货', '已发货', '已完成', '退款中', '已退款', '已取消']
+const STATUSES = ['待付款', '待发货', '已发货', '已完成', '退款中', '已退款', '已取消', '仲裁中']
 
 const rows = ref([])
 const loading = ref(false)
@@ -72,6 +73,25 @@ function reset() {
   load()
 }
 
+/** 管理员关闭待付款订单：订单取消，商品重新上架 */
+async function closeOrder(row) {
+  try {
+    await ElMessageBox.confirm(
+      `关闭后订单 #${row.id} 将变为「已取消」，商品会重新上架。确定关闭吗？`, '关闭订单', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await request.put(`/admin/orders/${row.id}/close`)
+    if (data.success) {
+      ElMessage.success(data.message || '订单已关闭')
+      load()
+    } else {
+      ElMessage.error(data.message || '操作失败')
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '操作失败，请稍后重试')
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -122,8 +142,11 @@ onMounted(load)
               <span>{{ row.buyerName || '—' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="卖家" width="90">
-            <template #default="{ row }"><span class="mono">#{{ row.sellerId }}</span></template>
+          <el-table-column label="卖家" width="120" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span v-if="row.sellerName">{{ row.sellerName }}</span>
+              <span v-else class="mono">#{{ row.sellerId }}</span>
+            </template>
           </el-table-column>
           <el-table-column label="状态" width="100">
             <template #default="{ row }">
@@ -136,9 +159,11 @@ onMounted(load)
           <el-table-column label="下单时间" width="140">
             <template #default="{ row }">{{ fmt(row.createdAt) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="90" align="right" fixed="right">
+          <el-table-column label="操作" width="150" align="right" fixed="right">
             <template #default="{ row }">
               <el-button size="small" text @click="detail(row)">详情</el-button>
+              <el-button v-if="row.status === '待付款'" size="small" text type="danger"
+                @click="closeOrder(row)">关闭订单</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -157,7 +182,9 @@ onMounted(load)
         <el-descriptions-item label="买家">
           {{ detailRow.buyerName || '—' }}（ID {{ detailRow.buyerId }}）
         </el-descriptions-item>
-        <el-descriptions-item label="卖家">ID {{ detailRow.sellerId }}</el-descriptions-item>
+        <el-descriptions-item label="卖家">
+          {{ detailRow.sellerName || '—' }}（ID {{ detailRow.sellerId }}）
+        </el-descriptions-item>
         <el-descriptions-item label="下单时间">{{ fmt(detailRow.createdAt) }}</el-descriptions-item>
         <el-descriptions-item label="付款时间">{{ fmt(detailRow.paidAt) }}</el-descriptions-item>
         <el-descriptions-item label="结算时间">{{ fmt(detailRow.settledAt) }}</el-descriptions-item>

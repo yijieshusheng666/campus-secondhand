@@ -1,55 +1,30 @@
 package com.example.demo.entity;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import jakarta.persistence.*;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
  * 求购需求（C1）。与商品方向相反：先有需求，再由系统反向去找在售的商品。
  */
-@Entity
-@Table(name = "wanted")
-@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
 public class Wanted {
 
     public static final String STATUS_OPEN = "进行中";
     public static final String STATUS_CLOSED = "已关闭";
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "user_id")
     private Long userId;
-
     private String userName;
-
     private String title;
-
     private String category;
 
     /** 预算上限，可为空表示不限 */
-    @Column(name = "max_price")
     private BigDecimal maxPrice;
 
     private String description;
-
     private String status;
-
-    @Column(name = "created_at")
     private LocalDateTime createdAt;
-
-    @Column(name = "closed_at")
     private LocalDateTime closedAt;
-
-    @PrePersist
-    protected void onCreate() {
-        createdAt = LocalDateTime.now();
-        if (status == null) {
-            status = STATUS_OPEN;
-        }
-    }
 
     public Long getId() {
         return id;
@@ -108,7 +83,7 @@ public class Wanted {
     }
 
     public String getStatus() {
-        return status;
+        return status == null ? STATUS_OPEN : status;
     }
 
     public void setStatus(String status) {

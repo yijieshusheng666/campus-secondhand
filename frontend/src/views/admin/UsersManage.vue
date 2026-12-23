@@ -5,14 +5,16 @@
  * <p>数据源 GET /api/admin/users（AdminQueryController）。那个接口是白名单组装的，
  * **不返回 password** —— 这里不要试图在前端加任何"看密码"入口。</p>
  *
- * <p>只读。刻意没有"改角色""重置密码"按钮：这个项目还没有服务端鉴权，
- * 放开这两个操作等于任何人都能把普通用户提成 admin。真要做必须先补
- * 服务端身份校验 + 操作审计。</p>
+ * <p>写操作（改角色 / 禁用启用 / 重置密码）都走 /api/admin/**，由后端拦截器校验 admin 角色，
+ * 且禁止对自己的账号做改角色 / 禁用操作，避免把自己锁在管理端外面。</p>
  */
 import { ref, computed, onMounted } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '../../api'
 import { avatarUrl } from '../../avatars'
+import { useCurrentUser } from '../../composables/useCurrentUser'
 
+const currentUser = useCurrentUser()
 const rows = ref([])
 const loading = ref(false)
 const kw = ref('')
@@ -41,8 +43,66 @@ const stats = computed(() => {
   const total = rows.value.length
   const admins = rows.value.filter(r => r.role === 'admin').length
   const verifiedCount = rows.value.filter(r => r.verified).length
-  return { total, admins, verified: verifiedCount }
+  const disabled = rows.value.filter(r => r.enabled === false).length
+  return { total, admins, verified: verifiedCount, disabled }
 })
+
+function errorMessage(e, fallback) {
+  return e?.response?.data?.message || fallback
+}
+
+async function changeRole(row) {
+  const next = row.role === 'admin' ? 'user' : 'admin'
+  const nextLabel = next === 'admin' ? '管理员' : '普通用户'
+  try {
+    await ElMessageBox.confirm(`确定将「${row.username}」设为${nextLabel}吗？`, '修改角色', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await request.put(`/admin/users/${row.id}/role`, { role: next })
+    if (data.success) {
+      ElMessage.success(data.message || '角色已更新')
+      load()
+    } else {
+      ElMessage.error(data.message || '操作失败')
+    }
+  } catch (e) {
+    ElMessage.error(errorMessage(e, '操作失败，请稍后重试'))
+  }
+}
+
+async function toggleEnabled(row) {
+  const next = !row.enabled
+  try {
+    await ElMessageBox.confirm(
+      next ? `确定启用「${row.username}」的账号吗？`
+        : `禁用后「${row.username}」将无法登录，已登录状态也会立即失效。确定禁用吗？`,
+      next ? '启用账号' : '禁用账号', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await request.put(`/admin/users/${row.id}/status`, { enabled: next })
+    if (data.success) {
+      ElMessage.success(data.message || '操作成功')
+      load()
+    } else {
+      ElMessage.error(data.message || '操作失败')
+    }
+  } catch (e) {
+    ElMessage.error(errorMessage(e, '操作失败，请稍后重试'))
+  }
+}
+
+async function resetPassword(row) {
+  try {
+    await ElMessageBox.confirm(`确定将「${row.username}」的密码重置为 123456 吗？`, '重置密码', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await request.post(`/admin/users/${row.id}/reset-password`)
+    if (data.success) ElMessage.success(data.message || '密码已重置')
+    else ElMessage.error(data.message || '操作失败')
+  } catch (e) {
+    ElMessage.error(errorMessage(e, '操作失败，请稍后重试'))
+  }
+}
 
 // 见 GoodsManage 的 preview()：MessageBox 不处理换行，长文本会塌成一段并触发抖动，
 // 结构化字段用 el-descriptions 呈现更稳也更好读。
@@ -81,11 +141,16 @@ onMounted(load)
         <div class="stat-label">管理员</div>
         <div class="stat-hint">role = admin</div>
       </el-card>
+      <el-card shadow="never" class="stat-card">
+        <div class="stat-value">{{ stats.disabled }}</div>
+        <div class="stat-label">已禁用</div>
+        <div class="stat-hint">按筛选条件统计</div>
+      </el-card>
     </div>
 
     <el-alert type="info" show-icon :closable="false" class="mb"
-      title="本页只读"
-      description="平台暂未提供角色变更与密码重置接口：当前项目没有服务端鉴权，放开这两个操作等于任何人都能把自己提成管理员。"
+      title="操作立即生效"
+      description="禁用账号后该用户无法登录，已签发的登录令牌也会立即失效；修改角色后权限立即生效；重置密码后默认口令为 123456。"
     />
 
     <el-card shadow="never">
@@ -136,12 +201,26 @@ onMounted(load)
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.enabled ? 'success' : 'danger'">
+                {{ row.enabled ? '正常' : '已禁用' }}
+              </el-tag>
+            </template>
+          </el-table-column>
           <el-table-column label="注册时间" width="140">
             <template #default="{ row }">{{ fmt(row.createdAt) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="90" align="right" fixed="right">
+          <el-table-column label="操作" width="270" align="right" fixed="right">
             <template #default="{ row }">
               <el-button size="small" text @click="detail(row)">详情</el-button>
+              <el-button size="small" text type="primary" :disabled="row.id === currentUser?.id"
+                @click="changeRole(row)">{{ row.role === 'admin' ? '设为普通用户' : '设为管理员' }}</el-button>
+              <el-button size="small" text :type="row.enabled ? 'danger' : 'success'"
+                :disabled="row.id === currentUser?.id" @click="toggleEnabled(row)">
+                {{ row.enabled ? '禁用' : '启用' }}
+              </el-button>
+              <el-button size="small" text type="warning" @click="resetPassword(row)">重置密码</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -161,6 +240,11 @@ onMounted(load)
         </el-descriptions-item>
         <el-descriptions-item label="角色">
           {{ detailRow.role === 'admin' ? '管理员' : '普通用户' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="账号状态">
+          <el-tag size="small" :type="detailRow.enabled ? 'success' : 'danger'">
+            {{ detailRow.enabled ? '正常' : '已禁用' }}
+          </el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="注册时间">{{ fmt(detailRow.createdAt) }}</el-descriptions-item>
       </el-descriptions>

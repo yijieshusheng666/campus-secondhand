@@ -20,6 +20,7 @@ const routes = [
       { path: '', redirect: '/admin/overview' },
       { path: 'overview', component: () => import('./views/admin/Overview.vue') },
       { path: 'goods', component: () => import('./views/admin/GoodsManage.vue') },
+      { path: 'categories', component: () => import('./views/admin/CategoriesManage.vue') },
       { path: 'orders', component: () => import('./views/admin/OrdersManage.vue') },
       { path: 'users', component: () => import('./views/admin/UsersManage.vue') },
       { path: 'disputes', component: () => import('./views/admin/Disputes.vue') },

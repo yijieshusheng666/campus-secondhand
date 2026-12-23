@@ -9,6 +9,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.AntPathMatcher;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import com.example.demo.entity.User;
+import com.example.demo.mapper.UserMapper;
+
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -38,6 +41,7 @@ public class AuthInterceptor implements HandlerInterceptor {
             new String[]{"GET", "/api"},
             new String[]{"GET", "/api/goods"},
             new String[]{"GET", "/api/goods/*"},
+            new String[]{"GET", "/api/categories"},
             new String[]{"GET", "/api/users/*"},
             new String[]{"GET", "/api/reviews/goods/*"},
             new String[]{"GET", "/api/reviews/credit"},
@@ -67,9 +71,11 @@ public class AuthInterceptor implements HandlerInterceptor {
     );
 
     private final TokenService tokens;
+    private final UserMapper userMapper;
 
-    public AuthInterceptor(TokenService tokens) {
+    public AuthInterceptor(TokenService tokens, UserMapper userMapper) {
         this.tokens = tokens;
+        this.userMapper = userMapper;
     }
 
     @Override
@@ -95,6 +101,16 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
 
         AuthUser user = tokens.verify(extractToken(request));
+        if (user != null) {
+            // 账号被禁用/删除后，已签发的 token 必须立刻失效；角色也以数据库为准，
+            // 这样管理员把某个账号降级后，旧 token 不会继续保留管理员权限。
+            User dbUser = userMapper.findById(user.id());
+            if (dbUser == null || !dbUser.getEnabled()) {
+                user = null;
+            } else {
+                user = new AuthUser(dbUser.getId(), dbUser.getRole());
+            }
+        }
         if (user != null) {
             AuthContext.set(user);
         }

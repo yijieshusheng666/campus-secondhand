@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.example.demo.auth.AuthContext;
 import com.example.demo.entity.User;
-import com.example.demo.repository.UserRepository;
+import com.example.demo.mapper.UserMapper;
 import com.example.demo.service.CreditService;
 
 /**
@@ -32,7 +32,7 @@ import com.example.demo.service.CreditService;
 public class UserController {
 
     @Autowired
-    private UserRepository userRepository;
+    private UserMapper userMapper;
 
     @Autowired
     private CreditService creditService;
@@ -47,7 +47,7 @@ public class UserController {
     // 查询用户基本信息（卖家昵称展示、沟通对象展示用）
     @GetMapping("/users/{id}")
     public ResponseEntity<Map<String, Object>> getById(@PathVariable Long id) {
-        User user = userRepository.findById(id).orElse(null);
+        User user = userMapper.findById(id);
         if (user == null) {
             return ResponseEntity.notFound().build();
         }
@@ -88,7 +88,7 @@ public class UserController {
             err.put("message", "不支持的头像");
             return ResponseEntity.badRequest().body(err);
         }
-        User user = userRepository.findById(id).orElse(null);
+        User user = userMapper.findById(id);
         if (user == null) {
             Map<String, Object> err = new LinkedHashMap<>();
             err.put("success", false);
@@ -101,7 +101,7 @@ public class UserController {
         if (avatar != null) {
             user.setAvatar(avatar);
         }
-        userRepository.save(user);
+        userMapper.update(user);
         Map<String, Object> ok = new LinkedHashMap<>();
         ok.put("success", true);
         ok.put("message", changeName ? "昵称修改成功" : "头像已更换");
@@ -118,7 +118,7 @@ public class UserController {
     public ResponseEntity<Map<String, Object>> verify(@RequestBody Map<String, Object> body) {
         // 认证对象取自 token：从前读 body 里的 id，等于可以把别人的账号标成已实名
         Long id = AuthContext.requireUserId();
-        User user = userRepository.findById(id).orElse(null);
+        User user = userMapper.findById(id);
         if (user == null) {
             return ResponseEntity.badRequest().body(verifyFail("用户不存在"));
         }
@@ -137,7 +137,7 @@ public class UserController {
         }
 
         // 学号唯一：不能拿别人的学号来认证
-        User holder = userRepository.findByStuid(stuid);
+        User holder = userMapper.findByStuid(stuid);
         if (holder != null && !holder.getId().equals(user.getId())
                 && Boolean.TRUE.equals(holder.getVerified())) {
             return ResponseEntity.badRequest().body(verifyFail("该学号已被其他账号认证"));
@@ -146,7 +146,7 @@ public class UserController {
         user.setRealName(realName);
         user.setVerified(true);
         user.setVerifiedAt(LocalDateTime.now());
-        userRepository.save(user);
+        userMapper.update(user);
         return ResponseEntity.ok(verifyOk(user, "实名认证通过"));
     }
 

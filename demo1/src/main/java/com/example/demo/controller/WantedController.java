@@ -21,9 +21,9 @@ import com.example.demo.auth.AuthContext;
 import com.example.demo.entity.Goods;
 import com.example.demo.entity.User;
 import com.example.demo.entity.Wanted;
-import com.example.demo.repository.GoodsRepository;
-import com.example.demo.repository.UserRepository;
-import com.example.demo.repository.WantedRepository;
+import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.mapper.UserMapper;
+import com.example.demo.mapper.WantedMapper;
 import com.example.demo.service.WantedMatchService;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
@@ -39,13 +39,13 @@ public class WantedController {
     private static final int MAX_DESC = 300;
 
     @Autowired
-    private WantedRepository wantedRepository;
+    private WantedMapper wantedMapper;
 
     @Autowired
-    private UserRepository userRepository;
+    private UserMapper userMapper;
 
     @Autowired
-    private GoodsRepository goodsRepository;
+    private GoodsMapper goodsMapper;
 
     @Autowired
     private WantedMatchService matchService;
@@ -69,7 +69,7 @@ public class WantedController {
                     "补充说明不能超过 " + MAX_DESC + " 字"));
         }
 
-        User user = userRepository.findById(userId).orElse(null);
+        User user = userMapper.findById(userId);
         if (user == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("用户不存在"));
         }
@@ -81,7 +81,9 @@ public class WantedController {
         wanted.setCategory(RequestUtils.textOf(body, "category"));
         wanted.setMaxPrice(RequestUtils.decimalOf(body, "maxPrice"));
         wanted.setDescription(description);
-        wantedRepository.save(wanted);
+        wanted.setStatus(Wanted.STATUS_OPEN);
+        wanted.setCreatedAt(LocalDateTime.now());
+        wantedMapper.insert(wanted);
 
         WantedMatchService.MatchResult matched = matchService.matchGoods(wanted, 6);
 
@@ -103,7 +105,7 @@ public class WantedController {
     public ResponseEntity<?> mine() {
         Long userId = AuthContext.requireUserId();
         List<Map<String, Object>> items = new ArrayList<>();
-        for (Wanted wanted : wantedRepository.findByUserIdOrderByCreatedAtDesc(userId)) {
+        for (Wanted wanted : wantedMapper.findByUserId(userId)) {
             items.add(view(wanted));
         }
         Map<String, Object> extras = new LinkedHashMap<>();
@@ -115,7 +117,7 @@ public class WantedController {
     @GetMapping("/open")
     public ResponseEntity<?> open() {
         List<Map<String, Object>> items = new ArrayList<>();
-        for (Wanted wanted : wantedRepository.findByStatusOrderByCreatedAtDesc(Wanted.STATUS_OPEN)) {
+        for (Wanted wanted : wantedMapper.findByStatus(Wanted.STATUS_OPEN)) {
             items.add(view(wanted));
         }
         Map<String, Object> extras = new LinkedHashMap<>();
@@ -126,7 +128,7 @@ public class WantedController {
     // 某条求购匹配到的在售商品（附「凭什么匹配」的说明，便于核对）
     @GetMapping("/{id}/matches")
     public ResponseEntity<?> matches(@PathVariable Long id) {
-        Wanted wanted = wantedRepository.findById(id).orElse(null);
+        Wanted wanted = wantedMapper.findById(id);
         if (wanted == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("求购不存在"));
         }
@@ -144,7 +146,7 @@ public class WantedController {
     @PostMapping("/{id}/close")
     @Transactional
     public ResponseEntity<?> close(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        Wanted wanted = wantedRepository.findById(id).orElse(null);
+        Wanted wanted = wantedMapper.findById(id);
         if (wanted == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("求购不存在"));
         }
@@ -158,20 +160,19 @@ public class WantedController {
         }
         wanted.setStatus(Wanted.STATUS_CLOSED);
         wanted.setClosedAt(LocalDateTime.now());
-        wantedRepository.save(wanted);
+        wantedMapper.update(wanted);
         return ResponseEntity.ok(ApiResponses.ok("求购已关闭"));
     }
 
     // 这件商品能命中哪些进行中的求购（发布商品成功后即时提示）
     @GetMapping("/match-for-goods")
     public ResponseEntity<?> matchForGoods(@RequestParam Long goodsId) {
-        Goods goods = goodsRepository.findById(goodsId).orElse(null);
+        Goods goods = goodsMapper.findById(goodsId);
         if (goods == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("商品不存在"));
         }
         List<Map<String, Object>> items = new ArrayList<>();
-        for (Wanted wanted : matchService.matchWanted(goods,
-                wantedRepository.findByStatusOrderByCreatedAtDesc(Wanted.STATUS_OPEN))) {
+        for (Wanted wanted : matchService.matchWanted(goods, wantedMapper.findByStatus(Wanted.STATUS_OPEN))) {
             items.add(view(wanted));
         }
         Map<String, Object> extras = new LinkedHashMap<>();

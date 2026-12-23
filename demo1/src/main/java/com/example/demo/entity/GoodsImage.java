@@ -1,26 +1,11 @@
 package com.example.demo.entity;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import jakarta.persistence.*;
-
-@Entity
-@Table(name = "goods_images")
-@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
+/** 商品配图。 */
 public class GoodsImage {
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
-
-    @Column(name = "goods_id")
     private Long goodsId;
     private String imageUrl;
-
-    @ManyToOne
-    @JoinColumn(name = "goods_id", insertable = false, updatable = false)
-    @JsonIgnore
-    private Goods goods;
 
     public Long getId() {
         return id;
@@ -44,13 +29,5 @@ public class GoodsImage {
 
     public void setImageUrl(String imageUrl) {
         this.imageUrl = imageUrl;
-    }
-
-    public Goods getGoods() {
-        return goods;
-    }
-
-    public void setGoods(Goods goods) {
-        this.goods = goods;
     }
 }

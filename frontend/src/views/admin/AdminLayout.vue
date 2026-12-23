@@ -26,6 +26,7 @@ const allowed = computed(() => user.value?.role === 'admin')
 const MENU = [
   { path: '/admin/overview', label: '平台概览', icon: 'home' },
   { path: '/admin/goods', label: '商品管理', icon: 'publish' },
+  { path: '/admin/categories', label: '分类管理', icon: 'wantlist' },
   { path: '/admin/orders', label: '订单管理', icon: 'orders' },
   { path: '/admin/users', label: '用户管理', icon: 'profile' },
   { path: '/admin/disputes', label: '纠纷仲裁', icon: 'dispute' },

@@ -1,5 +1,6 @@
 package com.example.demo.controller;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,10 +22,10 @@ import com.example.demo.entity.Goods;
 import com.example.demo.entity.Order;
 import com.example.demo.entity.Review;
 import com.example.demo.entity.User;
-import com.example.demo.repository.GoodsRepository;
-import com.example.demo.repository.OrderRepository;
-import com.example.demo.repository.ReviewRepository;
-import com.example.demo.repository.UserRepository;
+import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.mapper.OrderMapper;
+import com.example.demo.mapper.ReviewMapper;
+import com.example.demo.mapper.UserMapper;
 import com.example.demo.service.CreditService;
 import com.example.demo.web.ApiResponses;
 
@@ -40,16 +41,16 @@ public class ReviewController {
     private static final String REVIEWABLE_STATUS = "已完成";
 
     @Autowired
-    private ReviewRepository reviewRepository;
+    private ReviewMapper reviewMapper;
 
     @Autowired
-    private OrderRepository orderRepository;
+    private OrderMapper orderMapper;
 
     @Autowired
-    private UserRepository userRepository;
+    private UserMapper userMapper;
 
     @Autowired
-    private GoodsRepository goodsRepository;
+    private GoodsMapper goodsMapper;
 
     @Autowired
     private CreditService creditService;
@@ -65,7 +66,7 @@ public class ReviewController {
         // 评价人取自 token：从前读 body 里的 reviewerId，等于可以冒充买卖任意一方去给自己刷分
         Long reviewerId = AuthContext.requireUserId();
 
-        Order order = orderRepository.findById(orderId).orElse(null);
+        Order order = orderMapper.findById(orderId);
         if (order == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("订单不存在"));
         }
@@ -93,7 +94,7 @@ public class ReviewController {
         if (!REVIEWABLE_STATUS.equals(order.getStatus())) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("订单完成后才能评价"));
         }
-        if (reviewRepository.existsByOrderIdAndReviewerId(orderId, reviewerId)) {
+        if (reviewMapper.countByOrderIdAndReviewerId(orderId, reviewerId) > 0) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("这笔订单你已经评价过了"));
         }
 
@@ -115,7 +116,8 @@ public class ReviewController {
         review.setRole(role);
         review.setScore(score);
         review.setContent(content);
-        reviewRepository.save(review);
+        review.setCreatedAt(LocalDateTime.now());
+        reviewMapper.insert(review);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("success", true);
@@ -129,11 +131,11 @@ public class ReviewController {
     public ResponseEntity<?> list() {
         Long userId = AuthContext.requireUserId();
         List<Map<String, Object>> received = new ArrayList<>();
-        for (Review review : reviewRepository.findByRevieweeIdOrderByCreatedAtDesc(userId)) {
+        for (Review review : reviewMapper.findByRevieweeId(userId)) {
             received.add(view(review));
         }
         List<Map<String, Object>> sent = new ArrayList<>();
-        for (Review review : reviewRepository.findByReviewerIdOrderByCreatedAtDesc(userId)) {
+        for (Review review : reviewMapper.findByReviewerId(userId)) {
             sent.add(view(review));
         }
         Map<String, Object> result = new LinkedHashMap<>();
@@ -150,14 +152,14 @@ public class ReviewController {
         Long reviewerId = AuthContext.requireUserId();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("success", true);
-        result.put("reviewed", reviewRepository.existsByOrderIdAndReviewerId(orderId, reviewerId));
+        result.put("reviewed", reviewMapper.countByOrderIdAndReviewerId(orderId, reviewerId) > 0);
         return ResponseEntity.ok(result);
     }
 
     // 某件商品收到的评价 + 评分汇总（商品详情页展示用）
     @GetMapping("/goods/{goodsId}")
     public ResponseEntity<?> byGoods(@PathVariable Long goodsId) {
-        List<Review> reviews = reviewRepository.findByGoodsIdOrderByCreatedAtDesc(goodsId);
+        List<Review> reviews = reviewMapper.findByGoodsId(goodsId);
 
         double sum = 0;
         int buyers = 0;
@@ -207,7 +209,7 @@ public class ReviewController {
         item.put("reviewerName", nameOf(review.getReviewerId()));
         item.put("revieweeName", nameOf(review.getRevieweeId()));
 
-        Goods goods = goodsRepository.findById(review.getGoodsId()).orElse(null);
+        Goods goods = goodsMapper.findById(review.getGoodsId());
         item.put("goodsTitle", goods != null ? goods.getTitle() : "");
         return item;
     }
@@ -221,7 +223,7 @@ public class ReviewController {
     }
 
     private String nameOf(Long userId) {
-        User user = userId == null ? null : userRepository.findById(userId).orElse(null);
+        User user = userId == null ? null : userMapper.findById(userId);
         return user != null ? user.getUsername() : "匿名同学";
     }
 
@@ -236,5 +238,4 @@ public class ReviewController {
             return null;
         }
     }
-
 }

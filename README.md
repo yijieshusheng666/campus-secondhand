@@ -9,7 +9,7 @@
 | # | 位置 | 改成什么 | 不改的后果 |
 |---|---|---|---|
 | 1 | `demo1/src/main/resources/application.properties` 的 `username` / `password` | 你本机 MySQL 的账号密码 | 启动即失败，报 `Access denied for user` |
-| 2 | 先手动建库 | `CREATE DATABASE IF NOT EXISTS secondhand CHARACTER SET utf8mb4;` | 报 `Unknown database 'secondhand'`（Hibernate 只建表不建库） |
+| 2 | 先手动建库 | `CREATE DATABASE IF NOT EXISTS secondhand CHARACTER SET utf8mb4;` | 报 `Unknown database 'secondhand'`（`schema.sql` 只建表、不建库） |
 | 3 | （可选）`ai-service/.env` 的 `LLM_API_KEY` | 填了才走模型生成 | 不填也**能跑**，AI 生成自动降级为本地规则/抽取式 |
 | 4 | （可选）`ai-service/.env` 的 `VISION_*` | 填了才能用图片识别发布 | 不填时该功能如实提示"未配置多模态模型" |
 
@@ -21,7 +21,7 @@
 
 | 层级 | 技术 |
 |------|------|
-| 后端 | Spring Boot 3.5.13 / Java 17 / Spring Data JPA / MySQL 8.0 |
+| 后端 | Spring Boot 3.5.13 / Java 17 / **MyBatis 3.0.5** / MySQL 8.0 |
 | AI 服务 | Python 3.11 / FastAPI / sentence-transformers / jieba + scikit-learn（降级） |
 | 前端 | Vue 3 + Vite + Element Plus + Vue Router + Axios |
 
@@ -30,14 +30,15 @@
 ```
 ├── demo1/                              # 后端 Spring Boot（8080）
 │   └── src/main/java/com/example/demo/
-│       ├── controller/                 # 业务接口：商品 / 订单 / 消息 / 评价 / 纠纷 / 求购 / AI 代理
-│       │                               # 12 个 Controller，按职责拆分（Auth / Goods / User / Recommend / Index / AdminQuery / Dispute / Order / Wanted / Review / Message / Ai）
+│       ├── controller/                 # 业务接口：商品 / 订单 / 消息 / 评价 / 纠纷 / 求购 / 分类 / 管理端 / AI 代理
+│       ├── mapper/                     # MyBatis Mapper 接口（SQL 在 resources/mapper/*.xml）
 │       ├── web/                         # 通用工具：RequestUtils（参数解析）、ApiResponses（统一响应包装）
-│       ├── entity/                     # JPA 实体（含 reviews / disputes / wanted）
-│       ├── repository/                 # Spring Data JPA 仓库
+│       ├── entity/                     # 实体 POJO（含 reviews / disputes / wanted / categories / goods_audit_logs）
 │       ├── service/                    # AiClient / OrderStateMachine / CreditService / WantedMatchService …
-│       └── DataInitializer.java        # 启动时按 seed-goods.json 初始化 30 件演示商品
+│       └── DataInitializer.java        # 启动时初始化内置账号、默认分类与 30 件演示商品
 │   └── src/main/resources/
+│       ├── mapper/                     # MyBatis XML 映射（UserMapper.xml / GoodsMapper.xml / …）
+│       ├── schema.sql                  # 10 张业务表的建表脚本（启动时自动执行，IF NOT EXISTS 不清数据）
 │       └── seed-goods.json             # 演示商品种子数据（标题/分类/价格/描述/配图占位）
 ├── ai-service/                         # AI 能力服务（8000，不直接访问 MySQL）
 │   ├── app/                            # config / embedding / vector_store / llm / knowledge / assist /
@@ -85,6 +86,11 @@
 ```bash
 mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS secondhand CHARACTER SET utf8mb4;"
 ```
+
+表结构不需要手动建：后端启动时会执行 `demo1/src/main/resources/schema.sql`
+（全部是 `CREATE TABLE IF NOT EXISTS`，不会清空已有数据）。
+如果是旧的 JPA 版数据库升级过来，需先执行一次 `docs/sql/upgrade_to_mybatis.sql`
+（补 `users.enabled` 与 `goods.reject_reason` 两列）。
 
 ### 1. AI 服务（可选，但语义搜索/客服/摘要都依赖它）
 
@@ -170,12 +176,20 @@ curl -X POST http://localhost:8080/api/ai/reindex
 
 ## 功能一览
 
-13 项功能的**界面入口与验收截图**见 [`docs/ROADMAP.md`](docs/ROADMAP.md)，此处只列分组：
+任务书四大模块全部落地：
+
+- **用户模块**：注册、登录、退出、昵称/头像维护、学号实名认证；账号区分普通用户与管理员（买家/卖家是同一普通用户在交易中的身份）
+- **商品模块**：发布、编辑、图片上传、分类浏览、关键词搜索、查看详情、下架 / 重新上架，以及管理员审核（待审核 → 在售 / 未通过）
+- **交易模块**：下单、订单状态跟踪（待付款 → 待发货 → 已发货 → 已完成，另有退款 / 仲裁）、买卖双方在线沟通、双向交易评价
+- **后台管理**：用户管理（启用/禁用、改角色、重置密码）、商品审核与管理、分类管理、订单管理（查看/关闭待付款订单）、平台数据统计
+
+任务书之外的扩展功能（13 项功能的**界面入口与验收截图**见 [`docs/ROADMAP.md`](docs/ROADMAP.md)）：
 
 - **AI 能力**：RAG 智能客服、语义搜索、对话摘要/议价助手、智能定价、内容风控、图片识别发布
 - **交易信任**：学号实名、担保交易状态机（货款平台托管）、双向评价 + 信用分、纠纷仲裁
 - **校园场景**：课程号匹配教材、求购反向撮合
   （原「宿舍楼拼单」「以物换物」已下线，见 ROADMAP）
+- **性能验证**：`scripts/load_test.py` 对常用接口做 100 并发压测，结果见 [`docs/压测报告.md`](docs/压测报告.md)
 
 关键设计取舍记录在 `docs/ROADMAP.md` 与 `ai-service/README.md`。
 

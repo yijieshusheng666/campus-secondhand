@@ -6,7 +6,7 @@ import java.util.Map;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import com.example.demo.repository.ReviewRepository;
+import com.example.demo.mapper.ReviewMapper;
 
 /**
  * 信用分（B3）。不单独存表，按收到的评价实时聚合，避免与评价数据不一致。
@@ -23,17 +23,17 @@ public class CreditService {
     private static final int MAX_VOLUME_BONUS = 10;
 
     @Autowired
-    private ReviewRepository reviewRepository;
+    private ReviewMapper reviewMapper;
 
     public int scoreOf(Long userId) {
         if (userId == null) {
             return BASE_SCORE;
         }
-        long count = reviewRepository.countByRevieweeId(userId);
+        long count = reviewMapper.countByRevieweeId(userId);
         if (count == 0) {
             return BASE_SCORE;
         }
-        Double avg = reviewRepository.avgScoreByRevieweeId(userId);
+        Double avg = reviewMapper.avgScoreByRevieweeId(userId);
         double average = avg == null ? 3.0 : avg;
 
         double raw = BASE_SCORE + (average - 3) * STAR_WEIGHT + Math.min(count, MAX_VOLUME_BONUS);
@@ -42,8 +42,8 @@ public class CreditService {
 
     /** 供接口返回：分数 + 平均星级 + 评价条数 + 等级文案。 */
     public Map<String, Object> summaryOf(Long userId) {
-        long count = reviewRepository.countByRevieweeId(userId);
-        Double avg = count == 0 ? null : reviewRepository.avgScoreByRevieweeId(userId);
+        long count = reviewMapper.countByRevieweeId(userId);
+        Double avg = count == 0 ? null : reviewMapper.avgScoreByRevieweeId(userId);
         double average = avg == null ? 0 : Math.round(avg * 10) / 10.0;
         int score = scoreOf(userId);
 

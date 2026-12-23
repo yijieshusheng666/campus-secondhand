@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.WantedMapper">
+
+    <sql id="cols">
+        id, user_id, user_name, title, category, max_price, description, status, created_at, closed_at
+    </sql>
+
+    <select id="findById" resultType="com.example.demo.entity.Wanted">
+        SELECT <include refid="cols"/> FROM wanted WHERE id = #{id}
+    </select>
+
+    <select id="findByUserId" resultType="com.example.demo.entity.Wanted">
+        SELECT <include refid="cols"/> FROM wanted
+        WHERE user_id = #{userId}
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <select id="findByStatus" resultType="com.example.demo.entity.Wanted">
+        SELECT <include refid="cols"/> FROM wanted
+        WHERE status = #{status}
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <insert id="insert" parameterType="com.example.demo.entity.Wanted" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO wanted (user_id, user_name, title, category, max_price, description, status, created_at, closed_at)
+        VALUES (#{userId}, #{userName}, #{title}, #{category}, #{maxPrice}, #{description},
+                #{status}, #{createdAt}, #{closedAt})
+    </insert>
+
+    <update id="update" parameterType="com.example.demo.entity.Wanted">
+        UPDATE wanted
+        SET status = #{status},
+            closed_at = #{closedAt}
+        WHERE id = #{id}
+    </update>
+</mapper>

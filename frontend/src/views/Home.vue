@@ -1,10 +1,10 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
 import request from '../api'
-import { CATEGORIES } from '../constants/goods'
+import { categories as categoryList, loadCategories } from '../categories'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { categoryIcon } from '../icons'
 import { formatTime } from '../utils/format'
@@ -15,8 +15,8 @@ const router = useRouter()
 // 统一错误提示口径：网络/HTTP 错误由 useApiRequest 自动 ElMessage.error 并抛异常
 const api = useApiRequest('操作失败，请检查后端服务')
 
-// 分类胶囊（图标见 icons.js；某个分类还没图时回退成 CATEGORIES 里的 emoji）
-const categories = [{ name: '全部', emoji: '✨' }, ...CATEGORIES]
+// 分类胶囊（来自后台分类表；图标见 icons.js，某个分类还没图时回退成 emoji）
+const categories = computed(() => [{ name: '全部', emoji: '✨' }, ...categoryList.value])
 
 const goodsList = ref([])
 const activeCategory = ref('全部')
@@ -217,7 +217,8 @@ async function confirmOrder() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
+  await loadCategories()
   loadGoods()
   openFromQuery()
 })

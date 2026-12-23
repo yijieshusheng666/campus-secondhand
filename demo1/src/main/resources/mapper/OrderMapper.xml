@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.OrderMapper">
+
+    <sql id="cols">
+        id, goods_id, goods_title, goods_price, goods_image, buyer_id, buyer_name, seller_id,
+        receiver, phone, address, status, escrow_status, paid_at, settled_at, created_at
+    </sql>
+
+    <select id="findById" resultType="com.example.demo.entity.Order">
+        SELECT <include refid="cols"/> FROM orders WHERE id = #{id}
+    </select>
+
+    <select id="findByBuyerId" resultType="com.example.demo.entity.Order">
+        SELECT <include refid="cols"/> FROM orders
+        WHERE buyer_id = #{buyerId}
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <select id="findBySellerId" resultType="com.example.demo.entity.Order">
+        SELECT <include refid="cols"/> FROM orders
+        WHERE seller_id = #{sellerId}
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <select id="findAll" resultType="com.example.demo.entity.Order">
+        SELECT <include refid="cols"/> FROM orders
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <insert id="insert" parameterType="com.example.demo.entity.Order" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO orders (goods_id, goods_title, goods_price, goods_image, buyer_id, buyer_name,
+                            seller_id, receiver, phone, address, status, escrow_status,
+                            paid_at, settled_at, created_at)
+        VALUES (#{goodsId}, #{goodsTitle}, #{goodsPrice}, #{goodsImage}, #{buyerId}, #{buyerName},
+                #{sellerId}, #{receiver}, #{phone}, #{address}, #{status}, #{escrowStatus},
+                #{paidAt}, #{settledAt}, #{createdAt})
+    </insert>
+
+    <update id="update" parameterType="com.example.demo.entity.Order">
+        UPDATE orders
+        SET status = #{status},
+            escrow_status = #{escrowStatus},
+            paid_at = #{paidAt},
+            settled_at = #{settledAt}
+        WHERE id = #{id}
+    </update>
+</mapper>

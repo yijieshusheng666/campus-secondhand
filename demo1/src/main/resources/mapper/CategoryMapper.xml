@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.CategoryMapper">
+
+    <resultMap id="categoryMap" type="com.example.demo.entity.Category">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="emoji" column="emoji"/>
+        <result property="sortOrder" column="sort_order"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="goodsCount" column="goods_count"/>
+    </resultMap>
+
+    <sql id="cols">
+        c.id, c.name, c.emoji, c.sort_order, c.created_at
+    </sql>
+
+    <select id="findAll" resultMap="categoryMap">
+        SELECT <include refid="cols"/>,
+               (SELECT COUNT(*) FROM goods g WHERE g.category = c.name) AS goods_count
+        FROM categories c
+        ORDER BY c.sort_order ASC, c.id ASC
+    </select>
+
+    <select id="findById" resultMap="categoryMap">
+        SELECT <include refid="cols"/>,
+               (SELECT COUNT(*) FROM goods g WHERE g.category = c.name) AS goods_count
+        FROM categories c
+        WHERE c.id = #{id}
+    </select>
+
+    <select id="findByName" resultMap="categoryMap">
+        SELECT <include refid="cols"/>, 0 AS goods_count
+        FROM categories c
+        WHERE c.name = #{name}
+        LIMIT 1
+    </select>
+
+    <select id="countByName" resultType="int">
+        SELECT COUNT(*) FROM categories WHERE name = #{name}
+    </select>
+
+    <select id="countByNameExcludingId" resultType="int">
+        SELECT COUNT(*) FROM categories WHERE name = #{name} AND id &lt;&gt; #{id}
+    </select>
+
+    <select id="countGoodsByCategory" resultType="int">
+        SELECT COUNT(*) FROM goods WHERE category = #{name}
+    </select>
+
+    <insert id="insert" parameterType="com.example.demo.entity.Category" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO categories (name, emoji, sort_order, created_at)
+        VALUES (#{name}, #{emoji}, #{sortOrder}, #{createdAt})
+    </insert>
+
+    <update id="update" parameterType="com.example.demo.entity.Category">
+        UPDATE categories
+        SET name = #{name}, emoji = #{emoji}, sort_order = #{sortOrder}
+        WHERE id = #{id}
+    </update>
+
+    <delete id="deleteById">
+        DELETE FROM categories WHERE id = #{id}
+    </delete>
+
+    <update id="updateGoodsCategory">
+        UPDATE goods SET category = #{newName} WHERE category = #{oldName}
+    </update>
+
+    <update id="updateWantedCategory">
+        UPDATE wanted SET category = #{newName} WHERE category = #{oldName}
+    </update>
+
+    <select id="countAll" resultType="long">
+        SELECT COUNT(*) FROM categories
+    </select>
+</mapper>

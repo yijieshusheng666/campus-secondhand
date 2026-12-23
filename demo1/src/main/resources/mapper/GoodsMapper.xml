@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.GoodsMapper">
+
+    <!-- 商品 + 配图一次查出：同一件商品的多张图片由 collection 折叠成一个 Goods -->
+    <resultMap id="goodsWithImages" type="com.example.demo.entity.Goods">
+        <id property="id" column="id"/>
+        <result property="title" column="title"/>
+        <result property="category" column="category"/>
+        <result property="price" column="price"/>
+        <result property="description" column="description"/>
+        <result property="userId" column="user_id"/>
+        <result property="status" column="status"/>
+        <result property="courseCode" column="course_code"/>
+        <result property="rejectReason" column="reject_reason"/>
+        <result property="createdAt" column="created_at"/>
+        <collection property="images" ofType="com.example.demo.entity.GoodsImage">
+            <id property="id" column="img_id"/>
+            <result property="goodsId" column="img_goods_id"/>
+            <result property="imageUrl" column="img_image_url"/>
+        </collection>
+    </resultMap>
+
+    <sql id="baseSelect">
+        SELECT g.id, g.title, g.category, g.price, g.description, g.user_id, g.status,
+               g.course_code, g.reject_reason, g.created_at,
+               gi.id AS img_id, gi.goods_id AS img_goods_id, gi.image_url AS img_image_url
+        FROM goods g
+        LEFT JOIN goods_images gi ON gi.goods_id = g.id
+    </sql>
+
+    <select id="findAvailable" resultMap="goodsWithImages">
+        <include refid="baseSelect"/>
+        WHERE g.status = '在售'
+        <if test="category != null and category != ''">
+            AND g.category = #{category}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            AND (g.title LIKE CONCAT('%', #{keyword}, '%')
+            OR g.category LIKE CONCAT('%', #{keyword}, '%')
+            OR g.description LIKE CONCAT('%', #{keyword}, '%')
+            OR g.course_code LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        ORDER BY g.id ASC, gi.id ASC
+    </select>
+
+    <select id="findById" resultMap="goodsWithImages">
+        <include refid="baseSelect"/>
+        WHERE g.id = #{id}
+        ORDER BY gi.id ASC
+    </select>
+
+    <select id="findAll" resultMap="goodsWithImages">
+        <include refid="baseSelect"/>
+        ORDER BY g.id ASC, gi.id ASC
+    </select>
+
+    <select id="findByStatus" resultMap="goodsWithImages">
+        <include refid="baseSelect"/>
+        WHERE g.status = #{status}
+        ORDER BY g.id ASC, gi.id ASC
+    </select>
+
+    <select id="findByUserId" resultMap="goodsWithImages">
+        <include refid="baseSelect"/>
+        WHERE g.user_id = #{userId}
+        ORDER BY g.id DESC, gi.id ASC
+    </select>
+
+    <select id="searchAdmin" resultMap="goodsWithImages">
+        <include refid="baseSelect"/>
+        <where>
+            <if test="keyword != null and keyword != ''">
+                AND (g.title LIKE CONCAT('%', #{keyword}, '%')
+                OR g.description LIKE CONCAT('%', #{keyword}, '%')
+                OR g.category LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+            <if test="category != null and category != ''">
+                AND g.category = #{category}
+            </if>
+            <if test="status != null and status != ''">
+                AND g.status = #{status}
+            </if>
+        </where>
+        ORDER BY g.id DESC, gi.id ASC
+    </select>
+
+    <insert id="insert" parameterType="com.example.demo.entity.Goods" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO goods (title, category, price, description, user_id, status, course_code, reject_reason, created_at)
+        VALUES (#{title}, #{category}, #{price}, #{description}, #{userId}, #{status},
+                #{courseCode}, #{rejectReason}, #{createdAt})
+    </insert>
+
+    <update id="update" parameterType="com.example.demo.entity.Goods">
+        UPDATE goods
+        SET title = #{title},
+            category = #{category},
+            price = #{price},
+            description = #{description},
+            status = #{status},
+            course_code = #{courseCode},
+            reject_reason = #{rejectReason}
+        WHERE id = #{id}
+    </update>
+
+    <update id="updateCategoryName">
+        UPDATE goods SET category = #{newName} WHERE category = #{oldName}
+    </update>
+
+    <select id="countAll" resultType="long">
+        SELECT COUNT(*) FROM goods
+    </select>
+</mapper>

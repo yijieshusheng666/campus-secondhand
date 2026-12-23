@@ -20,9 +20,9 @@ import com.example.demo.auth.AuthContext;
 import com.example.demo.entity.Goods;
 import com.example.demo.entity.Order;
 import com.example.demo.entity.User;
-import com.example.demo.repository.GoodsRepository;
-import com.example.demo.repository.OrderRepository;
-import com.example.demo.repository.UserRepository;
+import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.mapper.OrderMapper;
+import com.example.demo.mapper.UserMapper;
 import com.example.demo.service.OrderStateMachine;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
@@ -32,13 +32,13 @@ import com.example.demo.web.RequestUtils;
 public class OrderController {
 
     @Autowired
-    private OrderRepository orderRepository;
+    private OrderMapper orderMapper;
 
     @Autowired
-    private GoodsRepository goodsRepository;
+    private GoodsMapper goodsMapper;
 
     @Autowired
-    private UserRepository userRepository;
+    private UserMapper userMapper;
 
     // 创建订单：保存订单快照并把商品标记为已售。买家取自 token，不再读 body 里的 buyerId
     @PostMapping
@@ -55,7 +55,7 @@ public class OrderController {
             return ResponseEntity.badRequest().body(ApiResponses.fail("请填写收货人、联系电话和地址"));
         }
 
-        Goods goods = goodsRepository.findById(goodsId).orElse(null);
+        Goods goods = goodsMapper.findById(goodsId);
         if (goods == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("商品不存在"));
         }
@@ -63,8 +63,13 @@ public class OrderController {
         if (buyerId.equals(goods.getUserId())) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("不能给自己的商品下单"));
         }
-        if ("已售".equals(goods.getStatus())) {
+        if (Goods.STATUS_SOLD.equals(goods.getStatus())) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("商品已售出"));
+        }
+        // 只有审核通过且在售的商品才能下单（待审核 / 已下架 / 未通过 都不行）
+        if (!Goods.STATUS_ON_SALE.equals(goods.getStatus())) {
+            return ResponseEntity.badRequest().body(ApiResponses.fail(
+                    "商品当前状态为「" + goods.getStatus() + "」，暂不可购买"));
         }
 
         Order order = new Order();
@@ -73,16 +78,19 @@ public class OrderController {
         order.setGoodsPrice(goods.getPrice());
         order.setGoodsImage(goods.getImages().isEmpty() ? "" : goods.getImages().get(0).getImageUrl());
         order.setBuyerId(buyerId);
-        User buyer = userRepository.findById(buyerId).orElse(null);
+        User buyer = userMapper.findById(buyerId);
         order.setBuyerName(buyer != null ? buyer.getUsername() : "未知用户");
         order.setSellerId(goods.getUserId());
         order.setReceiver(receiver);
         order.setPhone(phone);
         order.setAddress(address);
-        orderRepository.save(order);
+        order.setStatus(OrderStateMachine.PENDING_PAY);
+        order.setEscrowStatus(OrderStateMachine.ESCROW_UNPAID);
+        order.setCreatedAt(LocalDateTime.now());
+        orderMapper.insert(order);
 
-        goods.setStatus("已售");
-        goodsRepository.save(goods);
+        goods.setStatus(Goods.STATUS_SOLD);
+        goodsMapper.update(goods);
 
         Map<String, Object> extras = new LinkedHashMap<>();
         extras.put("orderId", order.getId());
@@ -97,9 +105,9 @@ public class OrderController {
     public List<Order> list(@RequestParam(defaultValue = "buyer") String role) {
         Long userId = AuthContext.requireUserId();
         if ("seller".equals(role)) {
-            return orderRepository.findBySellerIdOrderByCreatedAtDesc(userId);
+            return orderMapper.findBySellerId(userId);
         }
-        return orderRepository.findByBuyerIdOrderByCreatedAtDesc(userId);
+        return orderMapper.findByBuyerId(userId);
     }
 
     /**
@@ -109,7 +117,7 @@ public class OrderController {
      */
     @PutMapping("/{id}/status")
     public ResponseEntity<?> updateStatus(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        Order order = orderRepository.findById(id).orElse(null);
+        Order order = orderMapper.findById(id);
         if (order == null) {
             return ResponseEntity.notFound().build();
         }
@@ -164,16 +172,15 @@ public class OrderController {
         if (OrderStateMachine.FINISHED.equals(target)) {
             order.setSettledAt(now);     // 确认收货：平台放款给卖家，担保结束
         }
-        orderRepository.save(order);
+        orderMapper.update(order);
 
         // 订单退款或取消后，商品重新上架
         if (OrderStateMachine.REFUNDED.equals(target) || OrderStateMachine.CANCELLED.equals(target)) {
-            goodsRepository.findById(order.getGoodsId()).ifPresent(g -> {
-                if (!"在售".equals(g.getStatus())) {
-                    g.setStatus("在售");
-                    goodsRepository.save(g);
-                }
-            });
+            Goods g = goodsMapper.findById(order.getGoodsId());
+            if (g != null && !Goods.STATUS_ON_SALE.equals(g.getStatus())) {
+                g.setStatus(Goods.STATUS_ON_SALE);
+                goodsMapper.update(g);
+            }
         }
 
         Map<String, Object> extras = new LinkedHashMap<>();

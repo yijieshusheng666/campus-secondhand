@@ -1,9 +1,9 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
-import { CATEGORY_NAMES } from '../constants/goods'
+import { categories as categoryList, loadCategories } from '../categories'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import SectionTabs from '../components/SectionTabs.vue'
 import { formatTime } from '../utils/format'
@@ -14,7 +14,7 @@ const user = useCurrentUser()
 // 统一错误提示口径：网络/HTTP 错误由 useApiRequest 自动 ElMessage.error 并抛异常
 const wantedApi = useApiRequest('求购操作失败')
 
-const categories = ['不限', ...CATEGORY_NAMES]
+const categories = computed(() => ['不限', ...categoryList.value.map(c => c.name)])
 
 const form = ref({ title: '', category: '不限', maxPrice: '', description: '' })
 const publishing = ref(false)
@@ -134,7 +134,10 @@ function chatWithSeller(goods) {
   router.push({ path: '/messages', query: { goodsId: goods.id, peerId: goods.userId } })
 }
 
-onMounted(loadWanted)
+onMounted(() => {
+  loadCategories()
+  loadWanted()
+})
 </script>
 
 <template>

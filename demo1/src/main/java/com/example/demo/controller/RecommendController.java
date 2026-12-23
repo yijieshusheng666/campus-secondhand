@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.example.demo.entity.Goods;
-import com.example.demo.repository.GoodsRepository;
+import com.example.demo.mapper.GoodsMapper;
 import com.example.demo.web.ApiResponses;
 
 /**
@@ -29,7 +29,7 @@ import com.example.demo.web.ApiResponses;
 public class RecommendController {
 
     @Autowired
-    private GoodsRepository goodsRepository;
+    private GoodsMapper goodsMapper;
 
     @PostMapping("/recommend")
     public ResponseEntity<Map<String, Object>> recommend(@RequestBody Map<String, String> request) {
@@ -43,12 +43,12 @@ public class RecommendController {
         String cleaned = keyword.replaceAll(
                 "[我想买求要帮找请问需要一副台件部只个本有没在吗呢啊了吧哦了是与和还,，。！!？?~～\\s]", "");
 
-        List<Goods> allGoods = goodsRepository.findAll();
+        List<Goods> allGoods = goodsMapper.findAll();
         List<Map<String, Object>> results = new ArrayList<>();
 
         for (Goods goods : allGoods) {
-            // 已售商品不再推荐
-            if ("已售".equals(goods.getStatus())) continue;
+            // 只有在售商品才会被推荐（待审核 / 已下架 / 未通过 / 已售都不展示）
+            if (!Goods.STATUS_ON_SALE.equals(goods.getStatus())) continue;
             int score = 0;
             String title = goods.getTitle() != null ? goods.getTitle() : "";
             String category = goods.getCategory() != null ? goods.getCategory() : "";

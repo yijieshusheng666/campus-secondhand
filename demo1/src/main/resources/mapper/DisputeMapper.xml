@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.DisputeMapper">
+
+    <sql id="cols">
+        id, order_id, goods_id, goods_title, initiator_id, respondent_id, reason, detail,
+        status, ruling, ruling_note, handler_id, created_at, handled_at
+    </sql>
+
+    <select id="findById" resultType="com.example.demo.entity.Dispute">
+        SELECT <include refid="cols"/> FROM disputes WHERE id = #{id}
+    </select>
+
+    <select id="findByStatus" resultType="com.example.demo.entity.Dispute">
+        SELECT <include refid="cols"/> FROM disputes
+        WHERE status = #{status}
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <select id="findByUserId" resultType="com.example.demo.entity.Dispute">
+        SELECT <include refid="cols"/> FROM disputes
+        WHERE initiator_id = #{userId} OR respondent_id = #{userId}
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <select id="countByOrderIdAndStatus" resultType="int">
+        SELECT COUNT(*) FROM disputes WHERE order_id = #{orderId} AND status = #{status}
+    </select>
+
+    <insert id="insert" parameterType="com.example.demo.entity.Dispute" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO disputes (order_id, goods_id, goods_title, initiator_id, respondent_id, reason,
+                              detail, status, ruling, ruling_note, handler_id, created_at, handled_at)
+        VALUES (#{orderId}, #{goodsId}, #{goodsTitle}, #{initiatorId}, #{respondentId}, #{reason},
+                #{detail}, #{status}, #{ruling}, #{rulingNote}, #{handlerId}, #{createdAt}, #{handledAt})
+    </insert>
+
+    <update id="update" parameterType="com.example.demo.entity.Dispute">
+        UPDATE disputes
+        SET status = #{status},
+            ruling = #{ruling},
+            ruling_note = #{rulingNote},
+            handler_id = #{handlerId},
+            handled_at = #{handledAt}
+        WHERE id = #{id}
+    </update>
+</mapper>

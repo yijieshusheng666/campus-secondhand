@@ -10,7 +10,7 @@ import org.springframework.stereotype.Service;
 
 import com.example.demo.entity.Goods;
 import com.example.demo.entity.Wanted;
-import com.example.demo.repository.GoodsRepository;
+import com.example.demo.mapper.GoodsMapper;
 
 /**
  * 求购反向撮合（C1）。
@@ -44,7 +44,7 @@ public class WantedMatchService {
     private AiClient aiClient;
 
     @Autowired
-    private GoodsRepository goodsRepository;
+    private GoodsMapper goodsMapper;
 
     /**
      * 需求 → 在售商品。
@@ -62,7 +62,7 @@ public class WantedMatchService {
 
         // 参与比对的商品池 = 站上全部商品（含已售；已售的价格/标题同样是"像不像"的依据），
         // 结果里再按"在售 + 分类 + 预算"过滤掉不能买的。
-        List<Goods> all = goodsRepository.findAll();
+        List<Goods> all = goodsMapper.findAll();
         int scanned = all.size();
 
         // 求购是"发现"场景：不设绝对相似度阈值，而是取相对分靠前的候选。
@@ -114,7 +114,7 @@ public class WantedMatchService {
             if (!qualifies(semantic, keyword, best, floor)) {
                 continue;
             }
-            Goods goods = goodsRepository.findById(id).orElse(null);
+            Goods goods = goodsMapper.findById(id);
             if (goods == null || !passes(wanted, goods)) {
                 continue;
             }
@@ -130,10 +130,6 @@ public class WantedMatchService {
      * - 语义分接近最高分（≥ 0.6 倍）→ 认；
      * - 语义分达标（≥ 0.35 倍）**且** 字面也有关键词命中 → 认（语义 + 字面双证据）；
      * - 完全没有语义结果（AI 服务没启动）时，纯靠关键词命中 ≥ 3 处兜底。
-     *
-     * 为什么需要第二、三条：只按"相对最高分"过滤时，如果最高分本身就很低
-     *（长查询被稀释），下限会低到不起作用 —— 实测「想找一副能降噪的耳机」
-     * 最高分 0.24，0.35 倍只有 0.084，于是 0.09 的 Apple Watch、小米 14 全都过了。
      */
     private boolean qualifies(double semantic, int keyword, double best, double floor) {
         if (semantic >= best * STRONG_FLOOR) {
@@ -249,7 +245,8 @@ public class WantedMatchService {
     // ---- 内部工具 ----
 
     private boolean passes(Wanted wanted, Goods goods) {
-        if ("已售".equals(goods.getStatus())) {
+        // 只有在售商品可被推荐；待审核、已下架、未通过、已售都不展示
+        if (!Goods.STATUS_ON_SALE.equals(goods.getStatus())) {
             return false;
         }
         if (notBlank(wanted.getCategory()) && !"不限".equals(wanted.getCategory())
@@ -273,7 +270,7 @@ public class WantedMatchService {
         if (grams.isEmpty()) {
             return scores;
         }
-        for (Goods goods : goodsRepository.findAll()) {
+        for (Goods goods : goodsMapper.findAll()) {
             String text = join(goods.getTitle(), goods.getCategory(), goods.getDescription(),
                     goods.getCourseCode());
             int score = 0;

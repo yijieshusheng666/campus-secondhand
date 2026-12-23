@@ -1,47 +1,43 @@
 package com.example.demo.entity;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import jakarta.persistence.*;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
-
-@Entity
-@Table(name = "goods", indexes = {
-        @Index(name = "idx_goods_user", columnList = "user_id"),
-        @Index(name = "idx_goods_status", columnList = "status"),
-        @Index(name = "idx_goods_category", columnList = "category")
-})
-@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
+/**
+ * 商品。状态流转：
+ * 待审核（发布/编辑后）→ 在售（管理员审核通过）→ 已下架（作者下架）→ 在售（重新上架）
+ * 管理员驳回 → 未通过；下单后被锁定 → 已售。
+ */
 public class Goods {
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+
+    public static final String STATUS_PENDING = "待审核";
+    public static final String STATUS_ON_SALE = "在售";
+    public static final String STATUS_OFF = "已下架";
+    public static final String STATUS_SOLD = "已售";
+    public static final String STATUS_REJECTED = "未通过";
+
     private Long id;
 
     private String title;
     private String category;
     private BigDecimal price;
     private String description;
-    @Column(name = "user_id")
     private Long userId;
 
-    // 商品状态：在售 / 已售
-    private String status = "在售";
+    private String status = STATUS_ON_SALE;
 
     // C2 校园场景：教材类商品关联的课程号 / 课程名，用于按课程找教材
-    @Column(name = "course_code")
     private String courseCode;
+
+    // 审核驳回原因（仅「未通过」时有值）
+    private String rejectReason;
 
     private LocalDateTime createdAt;
 
-    @PrePersist
-    protected void onCreate() {
-        createdAt = LocalDateTime.now();
-    }
-
-    @OneToMany(mappedBy = "goods", cascade = CascadeType.ALL, fetch = FetchType.EAGER)
-    private List<GoodsImage> images;
+    // 商品配图（由 MyBatis 的结果映射一次查出，避免 N+1）
+    private List<GoodsImage> images = new ArrayList<>();
 
     public Long getId() {
         return id;
@@ -92,7 +88,7 @@ public class Goods {
     }
 
     public String getStatus() {
-        return status;
+        return status == null ? STATUS_ON_SALE : status;
     }
 
     public void setStatus(String status) {
@@ -107,6 +103,14 @@ public class Goods {
         this.courseCode = courseCode;
     }
 
+    public String getRejectReason() {
+        return rejectReason;
+    }
+
+    public void setRejectReason(String rejectReason) {
+        this.rejectReason = rejectReason;
+    }
+
     public LocalDateTime getCreatedAt() {
         return createdAt;
     }
@@ -116,6 +120,10 @@ public class Goods {
     }
 
     public List<GoodsImage> getImages() {
-        return images;
+        return images == null ? new ArrayList<>() : images;
+    }
+
+    public void setImages(List<GoodsImage> images) {
+        this.images = images == null ? new ArrayList<>() : images;
     }
 }

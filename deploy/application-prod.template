@@ -23,12 +23,15 @@ spring.datasource.driverClassName=com.mysql.cj.jdbc.Driver
 spring.datasource.username=__DB_USER__
 spring.datasource.password=__DB_PASSWORD__
 
-# ---- JPA ----
-# update：保留历史数据。演示期间绝不能改成 create-drop（会清库）
-spring.jpa.hibernate.ddl-auto=update
-spring.jpa.show-sql=false
-# 关掉 open-in-view：事务边界收在 service 层，避免查询泄漏到视图渲染
-spring.jpa.open-in-view=false
+# ---- MyBatis ----
+mybatis.mapper-locations=classpath:mapper/*.xml
+mybatis.configuration.map-underscore-to-camel-case=true
+mybatis.configuration.jdbc-type-for-null=NULL
+
+# 启动时执行建表脚本（全部 CREATE TABLE IF NOT EXISTS，不会清空历史数据）
+spring.sql.init.mode=always
+spring.sql.init.schema-locations=classpath:schema.sql
+spring.sql.init.encoding=UTF-8
 
 # ---- 上传 ----
 spring.servlet.multipart.max-file-size=10MB

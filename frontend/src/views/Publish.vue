@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
 import request, { AI_TIMEOUT } from '../api'
-import { CATEGORY_NAMES } from '../constants/goods'
+import { categories, loadCategories } from '../categories'
 import { useCurrentUser } from '../composables/useCurrentUser'
 
 const router = useRouter()
@@ -12,8 +12,7 @@ const router = useRouter()
 // 统一错误提示口径：网络/HTTP 错误由 useApiRequest 自动 ElMessage.error 并抛异常
 const api = useApiRequest('操作失败，请检查后端服务')
 
-const categories = CATEGORY_NAMES
-const form = reactive({ title: '', category: '电子产品', price: null, description: '' })
+const form = reactive({ title: '', category: '', price: null, description: '' })
 const fileList = ref([])
 const uploadRef = ref(null)
 const submitting = ref(false)
@@ -106,7 +105,11 @@ async function checkContent() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
+  await loadCategories()
+  if (!form.category && categories.value.length) {
+    form.category = categories.value[0].name
+  }
   const user = useCurrentUser()
   if (!user.value) {
     ElMessage.warning('请先登录')
@@ -161,7 +164,6 @@ async function onPublish() {
   formData.append('category', form.category)
   formData.append('price', form.price)
   formData.append('description', form.description.trim())
-  formData.append('userId', user.value.id)
   fileList.value.forEach((f, i) => {
     formData.append('images', f.raw, `image${i}.jpg`)
   })
@@ -170,20 +172,20 @@ async function onPublish() {
   try {
     const { data } = await api.post('/goods', formData)
     if (data.success) {
-      // C1：发布后立刻反向撮合——看看有没有同学正在求购这件东西
-      let hint = '发布成功'
+      // 发布后进入「待审核」，审核通过才会在首页展示
+      let hint = '发布成功，等待管理员审核后上架'
       try {
         const matched = await request.get('/wanted/match-for-goods', {
           params: { goodsId: data.goodsId }
         })
         const count = matched.data?.data?.length || 0
         if (count > 0) {
-          hint = `发布成功！有 ${count} 条求购需求正在找类似的宝贝，去「求购」页看看`
+          hint = `发布成功！有 ${count} 条求购需求正在找类似的宝贝（审核通过后上架，可在「求购」页查看）`
         }
       } catch (e) {
         // 撮合查询失败不影响发布结果
       }
-      ElMessage.success({ message: hint, duration: hint.length > 6 ? 3500 : 2000 })
+      ElMessage.success({ message: hint, duration: hint.length > 6 ? 4000 : 2000 })
       router.push('/user')
     } else {
       ElMessage.error('发布失败')
@@ -204,8 +206,8 @@ async function onPublish() {
           <el-input v-model="form.title" placeholder="请输入商品名称" />
         </el-form-item>
         <el-form-item label="商品分类">
-          <el-select v-model="form.category" style="width: 100%">
-            <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+          <el-select v-model="form.category" placeholder="请选择商品分类" style="width: 100%">
+            <el-option v-for="c in categories" :key="c.name" :label="c.name" :value="c.name" />
           </el-select>
         </el-form-item>
         <el-form-item label="商品价格（元）">
@@ -246,6 +248,7 @@ async function onPublish() {
             <span class="field-tip" style="margin: 0">先用第一张图识别，结果请自行核对</span>
           </div>
         </el-form-item>
+        <div class="submit-tip">提交后进入「待审核」，管理员审核通过后会在首页展示</div>
         <el-button type="primary" class="submit-btn" :loading="submitting" @click="onPublish">提交发布</el-button>
       </el-form>
     </el-card>
@@ -260,5 +263,6 @@ async function onPublish() {
 .ai-upload-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .publish-page { display: flex; justify-content: center; }
 .publish-card { width: 100%; max-width: 640px; }
+.submit-tip { font-size: 12px; color: #b8860b; margin-bottom: 8px; text-align: center; }
 .submit-btn { width: 100%; }
 </style>

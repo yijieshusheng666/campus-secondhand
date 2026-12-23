@@ -30,7 +30,7 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.example.demo.entity.Goods;
-import com.example.demo.repository.GoodsRepository;
+import com.example.demo.mapper.GoodsMapper;
 import com.example.demo.service.AiClient;
 import com.example.demo.service.KeywordUtil;
 
@@ -56,7 +56,7 @@ public class AiController {
     private AiClient aiClient;
 
     @Autowired
-    private GoodsRepository goodsRepository;
+    private GoodsMapper goodsMapper;
 
     /** 语义搜索：关键词→语义召回→MySQL 回填→分类/价格/在售过滤。 */
     @GetMapping("/search")
@@ -82,11 +82,12 @@ public class AiController {
                 break;
             }
             Long goodsId = (Long) hit.get("goodsId");
-            Goods goods = goodsRepository.findById(goodsId).orElse(null);
+            Goods goods = goodsMapper.findById(goodsId);
             if (goods == null) {
                 continue;
             }
-            if ("已售".equals(goods.getStatus())) {
+            // 只有「在售」商品能被搜到：待审核 / 已下架 / 未通过 / 已售都要过滤掉
+            if (!Goods.STATUS_ON_SALE.equals(goods.getStatus())) {
                 continue;
             }
             if (category != null && !category.isBlank() && !category.equals(goods.getCategory())) {
@@ -106,10 +107,7 @@ public class AiController {
     @PostMapping("/reindex")
     public ResponseEntity<?> reindex() {
         List<Map<String, Object>> items = new ArrayList<>();
-        for (Goods goods : goodsRepository.findAll()) {
-            if ("已售".equals(goods.getStatus())) {
-                continue;
-            }
+        for (Goods goods : goodsMapper.findByStatus(Goods.STATUS_ON_SALE)) {
             Map<String, Object> item = new HashMap<>();
             item.put("goodsId", goods.getId());
             item.put("text", buildIndexText(goods));
@@ -280,7 +278,7 @@ public class AiController {
             }
         }
         List<String> grams = KeywordUtil.grams(sampleQuery, PRICE_GRAM_LIMIT);
-        for (Goods goods : goodsRepository.findAll()) {
+        for (Goods goods : goodsMapper.findAll()) {
             if (goods.getPrice() == null || grams.isEmpty()) {
                 continue;
             }
@@ -307,16 +305,17 @@ public class AiController {
             if (samples.size() >= PRICE_SAMPLE_SIZE) {
                 break;
             }
-            goodsRepository.findById(id)
-                    .filter(g -> g.getPrice() != null)
-                    .ifPresent(g -> samples.put(g.getId(), g));
+            Goods g = goodsMapper.findById(id);
+            if (g != null && g.getPrice() != null) {
+                samples.put(g.getId(), g);
+            }
         }
 
         // 相似样本不够时退回同类目补齐，但要如实告诉用户这是"粗估"
         int exactCount = samples.size();
         boolean coarse = exactCount < MIN_PRICE_SAMPLES;
         if (coarse && category != null && !category.isBlank()) {
-            for (Goods goods : goodsRepository.findAll()) {
+            for (Goods goods : goodsMapper.findAll()) {
                 if (samples.size() >= PRICE_SAMPLE_SIZE) {
                     break;
                 }

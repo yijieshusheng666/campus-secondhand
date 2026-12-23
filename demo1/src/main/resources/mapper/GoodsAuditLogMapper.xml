@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.demo.mapper.GoodsAuditLogMapper">
+
+    <sql id="cols">
+        id, goods_id, admin_id, action, reason, created_at
+    </sql>
+
+    <insert id="insert" parameterType="com.example.demo.entity.GoodsAuditLog" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO goods_audit_logs (goods_id, admin_id, action, reason, created_at)
+        VALUES (#{goodsId}, #{adminId}, #{action}, #{reason}, #{createdAt})
+    </insert>
+
+    <select id="findByGoodsId" resultType="com.example.demo.entity.GoodsAuditLog">
+        SELECT <include refid="cols"/> FROM goods_audit_logs
+        WHERE goods_id = #{goodsId}
+        ORDER BY created_at DESC, id DESC
+    </select>
+</mapper>

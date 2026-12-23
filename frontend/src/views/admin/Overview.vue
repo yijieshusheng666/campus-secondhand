@@ -1,32 +1,30 @@
 <script setup>
 /**
- * 平台概览
+ * 平台概览：聚合用户 / 商品 / 订单三个维度的统计数据。
  *
- * <p>数据来源全是已有接口，不新增后端：
- *   - GET /api/goods          → 在售商品总量、分类分布、价格区间
- *   - GET /api/ai/ops/stats/summary → 助手问答量、成功率、拒答率、知识条目数
- * AI 服务不可用时只降级 AI 那几张卡，商品指标照常展示，
- * 而不是整页报错 —— 运营打开管理端第一眼看到报错是最差的体验。</p>
+ * <p>数据来源：
+ *   - GET /api/admin/stats/overview → 用户数、商品数（按状态/分类）、订单数、成交额
+ *   - GET /api/ai/ops/stats/summary → 助手问答量、成功率、知识条目数
+ * AI 服务不可用时只降级 AI 那两张卡，平台统计照常展示。</p>
  */
 import { ref, computed, onMounted } from 'vue'
 import request from '../../api'
 import { pct } from '../../utils/format'
 
-const goods = ref([])
+const stats = ref(null)
 const ai = ref(null)
 const aiOffline = ref(false)
 const loading = ref(true)
 
 async function load() {
   loading.value = true
-  const [g, a] = await Promise.allSettled([
-    request.get('/goods'),
-    // 不写 /api 前缀：axios 实例的 baseURL 已经是 '/api'（见 src/api.js）
+  const [s, a] = await Promise.allSettled([
+    request.get('/admin/stats/overview'),
     request.get('/ai/ops/stats/summary')
   ])
-  goods.value = g.status === 'fulfilled' && Array.isArray(g.value.data) ? g.value.data : []
+  stats.value = s.status === 'fulfilled' && s.value.data?.success ? s.value.data : null
   if (a.status === 'fulfilled' && a.value.data?.available !== false) {
-    ai.value = a.value.data.data || null
+    ai.value = a.value.data?.data || null
     aiOffline.value = false
   } else {
     ai.value = null
@@ -35,48 +33,48 @@ async function load() {
   loading.value = false
 }
 
-const total = computed(() => goods.value.length)
-
-const activeCount = computed(() => goods.value.filter(g => g.status !== '已售出' && g.status !== '已下架').length)
-
-const priceStat = computed(() => {
-  const ps = goods.value.map(g => Number(g.price)).filter(n => Number.isFinite(n) && n > 0).sort((x, y) => x - y)
-  if (!ps.length) return null
-  const sum = ps.reduce((a, b) => a + b, 0)
-  return {
-    min: ps[0],
-    max: ps[ps.length - 1],
-    avg: Math.round(sum / ps.length),
-    median: ps[Math.floor(ps.length / 2)]
-  }
-})
-
-/** 分类分布：取前 6 类，其余归入「其他」，避免长尾把图表撑爆 */
-const byCategory = computed(() => {
-  const m = new Map()
-  goods.value.forEach(g => {
-    const k = g.category || '未分类'
-    m.set(k, (m.get(k) || 0) + 1)
-  })
-  const all = [...m.entries()].sort((a, b) => b[1] - a[1])
-  const head = all.slice(0, 6)
-  const rest = all.slice(6)
-  const rows = head.map(([name, value]) => ({ name, value }))
-  if (rest.length) rows.push({ name: `其他 ${rest.length} 类`, value: rest.reduce((s, r) => s + r[1], 0) })
-  return rows
-})
-
-const maxCat = computed(() => Math.max(1, ...byCategory.value.map(r => r.value)))
+function money(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) : '0'
+}
 
 const cards = computed(() => {
-  const s = ai.value
+  const s = stats.value
+  const u = s?.users || {}
+  const g = s?.goods || {}
+  const o = s?.orders || {}
+  const aiSummary = ai.value
   return [
-    { label: '商品总数', value: total.value, hint: `在售 ${activeCount.value}` },
-    { label: '均价', value: priceStat.value ? `¥${priceStat.value.avg}` : '—', hint: priceStat.value ? `¥${priceStat.value.min} ~ ¥${priceStat.value.max}` : '暂无数据' },
-    { label: '助手问答', value: s ? s.total ?? 0 : '—', hint: s ? `成功率 ${pct(s.successRate)}` : aiOffline.value ? 'AI 服务未启动' : '加载中' },
-    { label: '知识条目', value: s ? s.knowledgeCount ?? 0 : '—', hint: s ? `${s.embeddingMode || '-'} 索引` : aiOffline.value ? 'AI 服务未启动' : '加载中' }
+    { label: '用户总数', value: u.total ?? '—', hint: `已实名 ${u.verified ?? 0} · 管理员 ${u.admins ?? 0}` },
+    { label: '商品总数', value: g.total ?? '—', hint: `在售 ${g.onSale ?? 0} · 待审核 ${g.pending ?? 0}` },
+    { label: '订单总数', value: o.totalCount ?? '—', hint: `已完成 ${o.completedCount ?? 0} 单` },
+    { label: '成交额', value: o.completedAmount != null ? `¥${money(o.completedAmount)}` : '—',
+      hint: o.totalAmount != null ? `订单总额 ¥${money(o.totalAmount)}` : '暂无数据' },
+    { label: '助手问答', value: aiSummary ? aiSummary.total ?? 0 : '—',
+      hint: aiSummary ? `成功率 ${pct(aiSummary.successRate)}` : aiOffline.value ? 'AI 服务未启动' : '加载中' },
+    { label: '知识条目', value: aiSummary ? aiSummary.knowledgeCount ?? 0 : '—',
+      hint: aiSummary ? `${aiSummary.embeddingMode || '-'} 索引` : aiOffline.value ? 'AI 服务未启动' : '加载中' }
   ]
 })
+
+const byCategory = computed(() => stats.value?.goods?.byCategory || [])
+const goodsByStatus = computed(() => stats.value?.goods?.byStatus || [])
+const ordersByStatus = computed(() => stats.value?.orders?.byStatus || [])
+const priceStat = computed(() => {
+  const p = stats.value?.goods?.price
+  if (!p) return null
+  const nums = [p.minPrice, p.maxPrice, p.avgPrice].map(Number)
+  if (!nums.some(Number.isFinite)) return null
+  return p
+})
+
+function maxOf(rows) {
+  return Math.max(1, ...rows.map(r => Number(r.value) || 0))
+}
+
+function widthOf(row, rows) {
+  return ((Number(row.value) || 0) / maxOf(rows)) * 100 + '%'
+}
 
 onMounted(load)
 </script>
@@ -94,7 +92,7 @@ onMounted(load)
     <el-alert
       v-if="aiOffline" type="warning" show-icon :closable="false"
       title="AI 服务未运行，助手相关指标不可用"
-      description="启动 ai-service（8000 端口）后刷新本页即可。商品指标不受影响。"
+      description="启动 ai-service（8000 端口）后刷新本页即可。平台业务指标不受影响。"
       class="mb"
     />
 
@@ -107,7 +105,7 @@ onMounted(load)
             <div v-for="r in byCategory" :key="r.name" class="bar-row">
               <span class="bar-name">{{ r.name }}</span>
               <div class="bar-track">
-                <div class="bar-fill" :style="{ width: (r.value / maxCat * 100) + '%' }" />
+                <div class="bar-fill" :style="{ width: widthOf(r, byCategory) }" />
               </div>
               <span class="bar-val">{{ r.value }}</span>
             </div>
@@ -117,14 +115,47 @@ onMounted(load)
 
       <el-col :xs="24" :lg="10">
         <el-card shadow="never" class="mb">
-          <div class="card-head"><h3>价格区间</h3></div>
+          <div class="card-head"><h3>商品价格区间</h3></div>
           <el-empty v-if="!priceStat" description="暂无有效价格" :image-size="70" />
           <el-descriptions v-else :column="1" size="small" border>
-            <el-descriptions-item label="最低价">¥{{ priceStat.min }}</el-descriptions-item>
-            <el-descriptions-item label="中位价">¥{{ priceStat.median }}</el-descriptions-item>
-            <el-descriptions-item label="均价">¥{{ priceStat.avg }}</el-descriptions-item>
-            <el-descriptions-item label="最高价">¥{{ priceStat.max }}</el-descriptions-item>
+            <el-descriptions-item label="最低价">¥{{ priceStat.minPrice }}</el-descriptions-item>
+            <el-descriptions-item label="均价">¥{{ priceStat.avgPrice }}</el-descriptions-item>
+            <el-descriptions-item label="最高价">¥{{ priceStat.maxPrice }}</el-descriptions-item>
           </el-descriptions>
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <el-row :gutter="12">
+      <el-col :xs="24" :lg="14">
+        <el-card shadow="never" class="mb">
+          <div class="card-head"><h3>订单状态分布</h3></div>
+          <el-empty v-if="!ordersByStatus.length" description="还没有订单" :image-size="70" />
+          <div v-else class="bars">
+            <div v-for="r in ordersByStatus" :key="r.name" class="bar-row">
+              <span class="bar-name">{{ r.name }}</span>
+              <div class="bar-track">
+                <div class="bar-fill" :style="{ width: widthOf(r, ordersByStatus) }" />
+              </div>
+              <span class="bar-val">{{ r.value }}</span>
+            </div>
+          </div>
+        </el-card>
+      </el-col>
+
+      <el-col :xs="24" :lg="10">
+        <el-card shadow="never" class="mb">
+          <div class="card-head"><h3>商品状态分布</h3></div>
+          <el-empty v-if="!goodsByStatus.length" description="还没有商品" :image-size="70" />
+          <div v-else class="bars">
+            <div v-for="r in goodsByStatus" :key="r.name" class="bar-row">
+              <span class="bar-name">{{ r.name }}</span>
+              <div class="bar-track">
+                <div class="bar-fill" :style="{ width: widthOf(r, goodsByStatus) }" />
+              </div>
+              <span class="bar-val">{{ r.value }}</span>
+            </div>
+          </div>
         </el-card>
       </el-col>
     </el-row>
@@ -138,12 +169,12 @@ onMounted(load)
 .stat-label { font-size: 13px; margin-top: 4px; color: #666; }
 .stat-hint { font-size: 11px; margin-top: 2px; color: #bbb; }
 .mb { margin-bottom: 12px; }
-.card-head { margin-bottom: 12px; }
-.card-head h3 { margin: 0; font-size: 15px; color: var(--ink-color); }
-.bars { display: flex; flex-direction: column; gap: 9px; }
-.bar-row { display: flex; align-items: center; gap: 10px; }
-.bar-name { width: 92px; font-size: 12px; color: #666; flex-shrink: 0; }
-.bar-track { flex: 1; height: 8px; background: #f2f3f5; border-radius: 4px; overflow: hidden; }
-.bar-fill { height: 100%; background: #ffd21e; border-radius: 4px; transition: width .25s ease; }
-.bar-val { width: 34px; text-align: right; font-size: 12px; color: #444; font-variant-numeric: tabular-nums; }
+.card-head { margin-bottom: 8px; }
+.card-head h3 { margin: 0; font-size: 14px; color: var(--ink-color); }
+.bars { display: flex; flex-direction: column; gap: 8px; }
+.bar-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.bar-name { width: 72px; text-align: right; color: #666; flex-shrink: 0; }
+.bar-track { flex: 1; height: 12px; background: #f2f3f5; border-radius: 6px; overflow: hidden; }
+.bar-fill { height: 100%; background: #ffd21e; border-radius: 6px; }
+.bar-val { width: 32px; color: #999; flex-shrink: 0; }
 </style>

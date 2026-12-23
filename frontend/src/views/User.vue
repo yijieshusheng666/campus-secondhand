@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { reactive, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
@@ -8,6 +8,8 @@ import { clearPersonalContext } from '../composables/usePersonalContext'
 import ReviewDialog from '../components/ReviewDialog.vue'
 import { statusIcon, escrowIcon, actionIcon } from '../icons'
 import { escrowTag, statusTag } from '../constants/order'
+import { GOODS_STATUS_TAG } from '../constants/goods'
+import { categories as categoryList, loadCategories } from '../categories'
 import { AVATARS, avatarUrl } from '../avatars'
 import { formatTime } from '../utils/format'
 import { currentUser as user, patchUser, setUser } from '../session'
@@ -208,60 +210,127 @@ async function saveAvatar() {
   }
 }
 
-// 我的商品
+// 我的商品：包含全部状态（待审核 / 在售 / 已下架 / 已售 / 未通过）
 async function loadMyGoods() {
   if (!user.value) return
   try {
-    const { data } = await request.get('/goods')
-    myGoods.value = data.filter(item => item.userId == user.value.id)
+    const { data } = await request.get('/goods/mine')
+    myGoods.value = data
     selectedIds.value = []
   } catch (e) {
     ElMessage.error('商品加载失败')
   }
 }
 
-async function deleteGoods(goods) {
+// 编辑商品：仅作者本人，保存后重新进入「待审核」
+const editVisible = ref(false)
+const editGoods = ref(null)
+const editSaving = ref(false)
+const editForm = reactive({ title: '', category: '', price: null, description: '' })
+
+async function openEditGoods(goods) {
+  editGoods.value = goods
+  editForm.title = goods.title || ''
+  editForm.category = goods.category || ''
+  editForm.price = Number(goods.price)
+  editForm.description = goods.description || ''
+  await loadCategories()
+  editVisible.value = true
+}
+
+async function saveEditGoods() {
+  const priceMissing = editForm.price === null || editForm.price === undefined || editForm.price === ''
+  if (!editForm.title.trim() || priceMissing || !editForm.description.trim()) {
+    ElMessage.warning('请填写完整信息')
+    return
+  }
+  if (!editForm.category) {
+    ElMessage.warning('请选择商品分类')
+    return
+  }
+  editSaving.value = true
   try {
-    await ElMessageBox.confirm('确定要删除该商品吗？删除后将从首页中移除。', '删除商品', { type: 'warning' })
+    const { data } = await api.put(`/goods/${editGoods.value.id}`, {
+      title: editForm.title.trim(),
+      category: editForm.category,
+      price: editForm.price,
+      description: editForm.description.trim()
+    })
+    if (data.success) {
+      ElMessage.success(data.message || '修改成功，商品需重新审核后上架')
+      editVisible.value = false
+      loadMyGoods()
+    } else {
+      ElMessage.error(data.message || '修改失败')
+    }
+  } catch (e) {
+    // useApiRequest 已统一提示
+  } finally {
+    editSaving.value = false
+  }
+}
+
+async function offShelfGoods(goods) {
+  try {
+    await ElMessageBox.confirm('下架后商品将不在首页展示，之后可以重新上架。确定下架吗？', '下架商品', { type: 'warning' })
   } catch {
     return
   }
   try {
-    const { data } = await api.delete(`/goods/${goods.id}`)
+    const { data } = await api.put(`/goods/${goods.id}/status`, { status: '已下架' })
     if (data.success) {
-      ElMessage.success('商品删除成功')
+      ElMessage.success(data.message || '商品已下架')
       loadMyGoods()
     } else {
-      ElMessage.error('删除失败')
+      ElMessage.error(data.message || '下架失败')
     }
   } catch (e) {
-    ElMessage.error('网络错误，请检查后端服务')
+    // useApiRequest 已统一提示
   }
 }
 
-async function batchDelete() {
-  if (selectedIds.value.length === 0) {
-    ElMessage.warning('请选择要删除的商品')
+async function relistGoods(goods) {
+  try {
+    await ElMessageBox.confirm('重新上架后商品会再次出现在首页。确定上架吗？', '重新上架', { type: 'info' })
+  } catch {
     return
   }
   try {
-    await ElMessageBox.confirm(`确定要删除选中的 ${selectedIds.value.length} 个商品吗？`, '批量删除', { type: 'warning' })
+    const { data } = await api.put(`/goods/${goods.id}/status`, { status: '在售' })
+    if (data.success) {
+      ElMessage.success(data.message || '商品已重新上架')
+      loadMyGoods()
+    } else {
+      ElMessage.error(data.message || '上架失败')
+    }
+  } catch (e) {
+    // useApiRequest 已统一提示
+  }
+}
+
+async function batchOffShelf() {
+  const ids = selectedIds.value.filter(id => myGoods.value.some(g => g.id === id && g.status === '在售'))
+  if (ids.length === 0) {
+    ElMessage.warning('请先勾选「在售」的商品')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`确定下架选中的 ${ids.length} 个商品吗？`, '批量下架', { type: 'warning' })
   } catch {
     return
   }
   let successCount = 0
-  for (const id of selectedIds.value) {
+  for (const id of ids) {
     try {
-      // silent：批量删除里单条失败只跳过（下面 catch 已注明），不该每条弹一次
-      const { data } = await api.delete(`/goods/${id}`, { silent: true })
+      const { data } = await api.put(`/goods/${id}/status`, { status: '已下架' }, { silent: true })
       if (data.success) successCount++
     } catch { /* 忽略单个失败 */ }
   }
   if (successCount > 0) {
-    ElMessage.success(`成功删除 ${successCount} 个商品`)
+    ElMessage.success(`成功下架 ${successCount} 个商品`)
     loadMyGoods()
   } else {
-    ElMessage.error('删除失败')
+    ElMessage.error('下架失败')
   }
 }
 
@@ -458,17 +527,32 @@ onMounted(() => {
       <el-card class="section-card" shadow="never">
         <div class="section-header">
           <h3>我发布的商品</h3>
-          <el-button size="small" type="danger" plain @click="batchDelete">批量删除</el-button>
+          <el-button size="small" type="danger" plain @click="batchOffShelf">批量下架</el-button>
         </div>
         <el-empty v-if="myGoods.length === 0" description="暂无发布商品" :image-size="80" />
         <div v-for="item in myGoods" :key="item.id" class="goods-row">
-          <el-checkbox :value="item.id" v-model="selectedIds" />
+          <el-checkbox :value="item.id" v-model="selectedIds" :disabled="item.status !== '在售'" />
           <div class="goods-row-main">
-            <div class="goods-row-title">{{ item.title }}</div>
+            <div class="goods-row-title">
+              {{ item.title }}
+              <el-tag size="small" :type="GOODS_STATUS_TAG[item.status] || 'info'" class="goods-status-tag">
+                {{ item.status }}
+              </el-tag>
+            </div>
             <div class="goods-row-price">¥{{ item.price }} <el-tag size="small" type="info">{{ item.category }}</el-tag></div>
             <div class="goods-row-desc">{{ item.description }}</div>
+            <div v-if="item.status === '未通过' && item.rejectReason" class="goods-row-reject">
+              驳回原因：{{ item.rejectReason }}
+            </div>
           </div>
-          <el-button size="small" type="danger" plain @click="deleteGoods(item)">删除</el-button>
+          <div class="goods-row-actions">
+            <el-button v-if="['待审核', '在售', '已下架', '未通过'].includes(item.status)"
+              size="small" type="primary" plain @click="openEditGoods(item)">编辑</el-button>
+            <el-button v-if="item.status === '在售'" size="small" type="warning" plain
+              @click="offShelfGoods(item)">下架</el-button>
+            <el-button v-if="item.status === '已下架'" size="small" type="success" plain
+              @click="relistGoods(item)">重新上架</el-button>
+          </div>
         </div>
       </el-card>
 
@@ -583,6 +667,31 @@ onMounted(() => {
     </template>
   </el-dialog>
 
+  <!-- 编辑商品：保存后需管理员重新审核 -->
+  <el-dialog v-model="editVisible" title="编辑商品" width="500px">
+    <el-form label-position="top" @submit.prevent="saveEditGoods">
+      <el-form-item label="商品标题">
+        <el-input v-model="editForm.title" placeholder="请输入商品名称" />
+      </el-form-item>
+      <el-form-item label="商品分类">
+        <el-select v-model="editForm.category" placeholder="请选择商品分类" style="width: 100%">
+          <el-option v-for="c in categoryList" :key="c.name" :label="c.name" :value="c.name" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="商品价格（元）">
+        <el-input-number v-model="editForm.price" :min="0" :precision="2" :controls="false" style="width: 100%" />
+      </el-form-item>
+      <el-form-item label="商品描述">
+        <el-input v-model="editForm.description" type="textarea" :rows="4" placeholder="详细描述商品成色、使用情况等" />
+      </el-form-item>
+      <p class="edit-note">修改保存后商品会重新进入「待审核」，管理员审核通过后再次上架。</p>
+    </el-form>
+    <template #footer>
+      <el-button @click="editVisible = false">取消</el-button>
+      <el-button type="primary" :loading="editSaving" @click="saveEditGoods">保存修改</el-button>
+    </template>
+  </el-dialog>
+
   <!-- B3 评价买家：与 Orders.vue 共用同一个 ReviewDialog 组件 -->
   <ReviewDialog v-model="saleReviewVisible" :order="saleReviewOrder" :user-id="user.id"
     target="买家" @submitted="onSaleReviewed" />
@@ -619,6 +728,10 @@ onMounted(() => {
 .review-text { font-size: 13px; color: #555; line-height: 1.6; margin: 4px 0; }
 .review-sub { font-size: 11px; color: #bbb; }
 .sale-tags { display: flex; align-items: center; gap: 6px; }
+.goods-status-tag { margin-left: 6px; vertical-align: middle; }
+.goods-row-reject { font-size: 12px; color: var(--el-color-danger); margin-top: 4px; }
+.goods-row-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.edit-note { font-size: 12px; color: #b8860b; margin: 0; line-height: 1.6; }
 
 /* 头像选盘：4 张内置头像，选中项描边高亮 */
 .avatar-picker { display: flex; gap: 14px; justify-content: center; }

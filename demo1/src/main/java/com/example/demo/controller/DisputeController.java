@@ -18,12 +18,13 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.example.demo.auth.AuthContext;
 import com.example.demo.entity.Dispute;
+import com.example.demo.entity.Goods;
 import com.example.demo.entity.Order;
 import com.example.demo.entity.User;
-import com.example.demo.repository.DisputeRepository;
-import com.example.demo.repository.GoodsRepository;
-import com.example.demo.repository.OrderRepository;
-import com.example.demo.repository.UserRepository;
+import com.example.demo.mapper.DisputeMapper;
+import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.mapper.OrderMapper;
+import com.example.demo.mapper.UserMapper;
 import com.example.demo.service.OrderStateMachine;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
@@ -42,16 +43,16 @@ public class DisputeController {
     private static final int MAX_DETAIL = 500;
 
     @Autowired
-    private DisputeRepository disputeRepository;
+    private DisputeMapper disputeMapper;
 
     @Autowired
-    private OrderRepository orderRepository;
+    private OrderMapper orderMapper;
 
     @Autowired
-    private GoodsRepository goodsRepository;
+    private GoodsMapper goodsMapper;
 
     @Autowired
-    private UserRepository userRepository;
+    private UserMapper userMapper;
 
     // 买家申请平台介入。申请人取自 token：从前读 body 里的 initiatorId，等于申请人可以自选
     @PostMapping
@@ -63,7 +64,7 @@ public class DisputeController {
             return ResponseEntity.badRequest().body(ApiResponses.fail("缺少订单或申请人标识"));
         }
 
-        Order order = orderRepository.findById(orderId).orElse(null);
+        Order order = orderMapper.findById(orderId);
         if (order == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("订单不存在"));
         }
@@ -74,7 +75,7 @@ public class DisputeController {
             return ResponseEntity.badRequest().body(ApiResponses.fail(
                     "只有「已发货」的订单可以申请平台介入，当前状态是「" + order.getStatus() + "」"));
         }
-        if (disputeRepository.existsByOrderIdAndStatus(orderId, Dispute.STATUS_PENDING)) {
+        if (disputeMapper.countByOrderIdAndStatus(orderId, Dispute.STATUS_PENDING) > 0) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("这笔订单已有待处理的纠纷"));
         }
 
@@ -91,7 +92,9 @@ public class DisputeController {
         dispute.setRespondentId(order.getSellerId());
         dispute.setReason(RequestUtils.textOf(body, "reason").isEmpty() ? "其他" : RequestUtils.textOf(body, "reason"));
         dispute.setDetail(detail);
-        disputeRepository.save(dispute);
+        dispute.setStatus(Dispute.STATUS_PENDING);
+        dispute.setCreatedAt(LocalDateTime.now());
+        disputeMapper.insert(dispute);
 
         // 订单进入仲裁中：货款继续冻结在平台，等判定
         applyOrderStatus(order, OrderStateMachine.DISPUTED);
@@ -107,18 +110,16 @@ public class DisputeController {
     public ResponseEntity<?> list() {
         Long userId = AuthContext.requireUserId();
         Map<String, Object> extras = new LinkedHashMap<>();
-        extras.put("data", view(disputeRepository
-                .findByInitiatorIdOrRespondentIdOrderByCreatedAtDesc(userId, userId)));
+        extras.put("data", view(disputeMapper.findByUserId(userId)));
         return ResponseEntity.ok(ApiResponses.ok("ok", extras));
     }
 
-    // 管理端：待处理纠纷。调用者是不是 admin 由 AuthInterceptor 在 /api/disputes/pending 上统一校验，
-    // 这里不再自己查库判角色——原先那句判的是攻击者自己传进来的 handlerId。
+    // 管理端：待处理纠纷。调用者是不是 admin 由 AuthInterceptor 在 /api/disputes/pending 上统一校验
     @GetMapping("/pending")
     public ResponseEntity<?> pending() {
         Map<String, Object> extras = new LinkedHashMap<>();
-        extras.put("data", view(disputeRepository.findByStatusOrderByCreatedAtDesc(Dispute.STATUS_PENDING)));
-        extras.put("handledList", view(disputeRepository.findByStatusOrderByCreatedAtDesc(Dispute.STATUS_HANDLED)));
+        extras.put("data", view(disputeMapper.findByStatus(Dispute.STATUS_PENDING)));
+        extras.put("handledList", view(disputeMapper.findByStatus(Dispute.STATUS_HANDLED)));
         return ResponseEntity.ok(ApiResponses.ok("ok", extras));
     }
 
@@ -129,7 +130,7 @@ public class DisputeController {
     public ResponseEntity<?> rule(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         Long handlerId = AuthContext.requireUserId();
 
-        Dispute dispute = disputeRepository.findById(id).orElse(null);
+        Dispute dispute = disputeMapper.findById(id);
         if (dispute == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("纠纷不存在"));
         }
@@ -148,7 +149,7 @@ public class DisputeController {
                     ApiResponses.fail("裁定结果只能是「" + Dispute.RULING_BUYER + "」或「" + Dispute.RULING_SELLER + "」"));
         }
 
-        Order order = orderRepository.findById(dispute.getOrderId()).orElse(null);
+        Order order = orderMapper.findById(dispute.getOrderId());
         if (order == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("关联订单已不存在"));
         }
@@ -163,7 +164,7 @@ public class DisputeController {
         dispute.setRulingNote(RequestUtils.textOf(body, "note"));
         dispute.setHandlerId(handlerId);
         dispute.setHandledAt(LocalDateTime.now());
-        disputeRepository.save(dispute);
+        disputeMapper.update(dispute);
 
         applyOrderStatus(order, target);
 
@@ -184,15 +185,14 @@ public class DisputeController {
         if (OrderStateMachine.FINISHED.equals(target)) {
             order.setSettledAt(now);
         }
-        orderRepository.save(order);
+        orderMapper.update(order);
 
         if (OrderStateMachine.REFUNDED.equals(target)) {
-            goodsRepository.findById(order.getGoodsId()).ifPresent(g -> {
-                if (!"在售".equals(g.getStatus())) {
-                    g.setStatus("在售");
-                    goodsRepository.save(g);
-                }
-            });
+            Goods g = goodsMapper.findById(order.getGoodsId());
+            if (g != null && !Goods.STATUS_ON_SALE.equals(g.getStatus())) {
+                g.setStatus(Goods.STATUS_ON_SALE);
+                goodsMapper.update(g);
+            }
         }
     }
 
@@ -222,6 +222,7 @@ public class DisputeController {
     }
 
     private String nameOf(Long userId, String fallback) {
-        return userRepository.findById(userId).map(User::getUsername).orElse(fallback);
+        User user = userId == null ? null : userMapper.findById(userId);
+        return user != null ? user.getUsername() : fallback;
     }
 }
