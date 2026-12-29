@@ -1,4 +1,5 @@
 <script setup>
+import { getPages } from '../../utils/pages.js'
 /**
  * 用户管理
  *
@@ -20,8 +21,6 @@ import { useCurrentUser } from '../../composables/useCurrentUser'
 const currentUser = useCurrentUser()
 const rows = ref([])
 const loading = ref(false)
-const PAGE_SIZE = 30
-const page = ref(1), total = ref(null)
 const acting = ref(false)
 let sequence = 0
 const kw = ref('')
@@ -50,20 +49,18 @@ const canDecide = computed(() => !!reviewDetail.value && detailVisible.value
   && detailRow.value?.id === reviewDetail.value.id && detailRow.value?.verificationStatus === 'PENDING')
 
 
-async function load(next = 1) {
+async function load() {
   const run = ++sequence
-  page.value = typeof next === 'number' ? next : 1
   loading.value = true
   try {
-    const params = { page: page.value, size: PAGE_SIZE }
+    const params = {}
     if (kw.value.trim()) params.kw = kw.value.trim()
     if (role.value) params.role = role.value
     if (verified.value !== '') params.verified = verified.value
-    const { data } = await request.get('/admin/users', { params })
+    const { data } = await getPages(request, '/admin/users', { params })
     if (run !== sequence) return
     // Do not retain unexpected raw identity material from a list response, even if a stale API returns it.
     rows.value = (Array.isArray(data.data) ? data.data : []).map(adminUserListRow).filter(Boolean)
-    total.value = Number.isFinite(data.total) ? data.total : null
   } catch (e) {
     if (run === sequence) rows.value = []
   } finally {
@@ -256,14 +253,14 @@ async function verifyIdentity(row, approved) {
     if (data.success) {
       ElMessage.success('人工核验结果已记录')
       detailVisible.value = false
-      await load(page.value)
+      await load()
     } else ElMessage.error('未确认核验结果，请刷新后重试')
   } catch (e) {
     ElMessage.error(errorMessage(e, '核验操作失败'))
     if ([403, 404, 409].includes(e.response?.status)) {
       discardReviewDetails()
       detailVisible.value = false
-      await load(page.value)
+      await load()
     }
   } finally {
     reference = ''
@@ -308,36 +305,36 @@ onMounted(load)
 <template>
   <div>
     <div class="stat-row">
-      <div class="stat-card">
-        <div class="stat-label">当前结果</div>
+      <el-card shadow="never" class="stat-card">
         <div class="stat-value">{{ stats.total }}</div>
+        <div class="stat-label">当前结果</div>
         <div class="stat-hint">按筛选条件统计</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">已实名</div>
+      </el-card>
+      <el-card shadow="never" class="stat-card">
         <div class="stat-value">{{ stats.verified }}</div>
+        <div class="stat-label">已实名</div>
         <div class="stat-hint">{{ stats.total ? Math.round(stats.verified / stats.total * 100) : 0 }}%</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">管理员</div>
+      </el-card>
+      <el-card shadow="never" class="stat-card">
         <div class="stat-value">{{ stats.admins }}</div>
+        <div class="stat-label">管理员</div>
         <div class="stat-hint">role = admin</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">已禁用</div>
+      </el-card>
+      <el-card shadow="never" class="stat-card">
         <div class="stat-value">{{ stats.disabled }}</div>
+        <div class="stat-label">已禁用</div>
         <div class="stat-hint">按筛选条件统计</div>
-      </div>
+      </el-card>
     </div>
 
     <el-alert type="info" show-icon :closable="false" class="mb"
       title="操作立即生效"
-      description="列表学号已脱敏；仅在确需核对待审申请时读取单人资料，访问将记录。人工核验不是校方自动认证；只记录校方核验编号，不保存原始身份材料。重置密码首次登录须改密。"
+      description="禁用账号后该用户无法登录，已签发的登录令牌也会立即失效；修改角色后权限立即生效；重置时需指定临时密码，首次登录须改密。"
     />
 
-    <div class="panel">
+    <el-card shadow="never">
       <div class="toolbar">
-        <el-input v-model="kw" placeholder="昵称模糊 / 完整学号精确" clearable style="width: 250px"
+        <el-input v-model="kw" placeholder="搜索昵称 / 学号" clearable style="width: 200px"
                   @keyup.enter="load" @clear="load" />
         <el-select v-model="role" placeholder="全部角色" clearable style="width: 130px" @change="load">
           <el-option label="普通用户" value="user" />
@@ -350,7 +347,7 @@ onMounted(load)
         <el-button @click="load">查询</el-button>
         <el-button text @click="reset">重置</el-button>
         <span class="grow" />
-        <span class="count">{{ total === null ? '本页 ' + rows.length + ' 条' : '筛选后 ' + total + ' 条' }}</span>
+        <span class="count">共 {{ rows.length }} 条</span>
       </div>
 
       <div class="table-wrap">
@@ -363,7 +360,7 @@ onMounted(load)
                 </el-avatar>
                 <div>
                   <div class="u-name">{{ row.username }}</div>
-                  <div class="u-stuid">学号（脱敏） {{ row.stuid || '—' }}</div>
+                  <div class="u-stuid">学号 {{ row.stuid || '—' }}</div>
                 </div>
               </div>
             </template>
@@ -371,9 +368,9 @@ onMounted(load)
           <el-table-column label="实名" width="130">
             <template #default="{ row }">
               <el-tag size="small" :type="row.verified ? 'success' : 'info'">
-                {{ verificationLabel(row) }}
+                {{ row.verified ? '已实名' : verificationLabel(row) }}
               </el-tag>
-
+              <span v-if="row.realNameMasked" class="mask">{{ row.realNameMasked }}</span>
             </template>
           </el-table-column>
           <el-table-column label="角色" width="100">
@@ -393,7 +390,7 @@ onMounted(load)
           <el-table-column label="注册时间" width="140">
             <template #default="{ row }">{{ fmt(row.createdAt) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="330" align="right" fixed="right">
+          <el-table-column label="操作" width="270" align="right" fixed="right">
             <template #default="{ row }">
               <el-button size="small" text @click="detail(row)">详情</el-button>
               <el-button size="small" text type="primary" :disabled="row.id === currentUser?.id"
@@ -402,27 +399,23 @@ onMounted(load)
                 :disabled="row.id === currentUser?.id" @click="toggleEnabled(row)">
                 {{ row.enabled ? '禁用' : '启用' }}
               </el-button>
-              <el-button size="small" text type="warning" :disabled="row.id === currentUser?.id" @click="resetPassword(row)">重置密码</el-button>
-              <el-button v-if="row.verificationStatus === 'PENDING' && row.id !== currentUser?.id" size="small" text type="primary" @click="detail(row)">核验申请</el-button>
+              <el-button size="small" text type="warning" @click="resetPassword(row)">重置密码</el-button>
             </template>
           </el-table-column>
         </el-table>
       </div>
-      <PageNav :page="page" :size="PAGE_SIZE" :count="rows.length" :has-next="total === null ? undefined : page * PAGE_SIZE < total" :loading="loading" @change="load" />
-    </div>
+    </el-card>
   </div>
 
     <el-dialog v-model="detailVisible" destroy-on-close :title="`用户 #${detailRow?.id ?? ''}`" width="480px">
       <el-descriptions v-if="detailRow" :column="1" border size="small">
         <el-descriptions-item label="昵称">{{ detailRow.username }}</el-descriptions-item>
-        <el-descriptions-item label="学号（脱敏）">{{ detailRow.stuid || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="学号">{{ detailRow.stuid || '—' }}</el-descriptions-item>
         <el-descriptions-item label="实名">
           <el-tag size="small" :type="detailRow.verified ? 'success' : 'info'">
-            {{ verificationLabel(detailRow) }}
+            {{ detailRow.verified ? '已实名' : verificationLabel(detailRow) }}
           </el-tag>
-
         </el-descriptions-item>
-
         <el-descriptions-item label="角色">
           {{ detailRow.role === 'admin' ? '管理员' : '普通用户' }}
         </el-descriptions-item>
@@ -443,8 +436,7 @@ onMounted(load)
         </el-descriptions>
         <el-button v-if="reviewDetail" size="small" text @click="discardReviewDetails">隐藏待核验资料</el-button>
       </div>
-      <el-alert v-if="detailRow?.id === currentUser?.id" title="管理员不能访问或裁定自己的核验资料；请由其他授权管理员审核。" type="info" :closable="false" />
-      <div v-if="detailRow && detailRow.id !== currentUser?.id" class="review-box">
+      <div v-if="detailRow?.verificationStatus === 'PENDING' && detailRow.id !== currentUser?.id" class="review-box">
         <el-button v-if="!historyVisible" size="small" @click="readHistory()">查看核验历史</el-button>
         <template v-else>
           <div class="history-head">
@@ -475,59 +467,19 @@ onMounted(load)
 </template>
 
 <style scoped>
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-  margin-bottom: 16px;
-}
-.stat-card {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 18px 20px;
-}
-.stat-label { font-size: 13px; color: var(--ink-secondary); }
-.stat-value {
-  margin: 8px 0 6px;
-  font-size: 30px;
-  font-weight: 700;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  color: var(--ink-primary);
-  font-variant-numeric: tabular-nums;
-}
-.stat-hint { font-size: 12px; color: var(--ink-muted); }
-.mb { margin-bottom: 16px; }
-.panel {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 18px 20px;
-  margin-bottom: 16px;
-}
+.stat-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.stat-card { flex: 1; min-width: 150px; }
+.stat-value { font-size: 26px; font-weight: 700; color: var(--ink-color); line-height: 1.2; }
+.stat-label { font-size: 13px; margin-top: 4px; color: #666; }
+.stat-hint { font-size: 11px; margin-top: 2px; color: #bbb; }
+.mb { margin-bottom: 12px; }
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .grow { flex: 1; }
-.count { font-size: 12px; color: var(--ink-muted); }
+.count { font-size: 12px; color: #999; }
 .table-wrap { overflow-x: auto; }
 .u-cell { display: flex; align-items: center; gap: 9px; }
-.u-avatar { background: var(--bg-surface); flex-shrink: 0; }
-.u-name { font-size: 13px; color: var(--ink-primary); font-weight: 500; }
-.u-stuid { font-size: 11px; color: var(--ink-muted); }
-.mask { font-size: 11px; color: var(--ink-muted); margin-left: 6px; }
-.review-box { border-top: 1px solid var(--border-hairline); margin-top: 14px; padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
-.review-box > .el-button { align-self: flex-start; }
-.history-scroll { max-height: 320px; overflow-y: auto; }
-.history-head { display: flex; justify-content: space-between; align-items: center; }
-.history-item { border-bottom: 1px solid var(--border-hairline); padding: 10px 0; overflow-wrap: anywhere; }
-.history-item .muted { margin-left: 6px; }
-.history-item p { margin: 6px 0 0; font-size: 13px; }
-.muted { color: var(--ink-secondary); font-size: 12px; line-height: 1.6; }
-
-@media (max-width: 768px) {
-  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .stat-card { padding: 14px 16px; }
-  .stat-value { font-size: 24px; }
-  .panel { padding: 14px 16px; }
-}
+.u-avatar { background: #f2f3f5; flex-shrink: 0; }
+.u-name { font-size: 13px; color: var(--ink-color); font-weight: 500; }
+.u-stuid { font-size: 11px; color: #aaa; }
+.mask { font-size: 11px; color: #999; margin-left: 6px; }
 </style>

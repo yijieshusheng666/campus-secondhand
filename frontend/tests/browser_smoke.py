@@ -195,7 +195,7 @@ def main():
             expect(page).to_have_url(base + "/login?redirect=/orders")
             login(page, "student")
             expect(page).to_have_url(base + "/orders")
-            expect(page.get_by_text("模拟担保交易 · 不发生真实支付、托管、退款或放款")).to_be_visible()
+            expect(page.locator(".orders-page").get_by_text("暂无订单")).to_be_visible()
             assert page.evaluate("localStorage.getItem('token') === null && localStorage.getItem('user') === null")
             cookie = next(c for c in context.cookies() if c["name"] == "CAMPUS_SESSION")
             assert cookie["httpOnly"] and cookie["sameSite"] == "Strict"
@@ -239,9 +239,9 @@ def main():
             expect(withdrawal).to_have_count(0)
             assert IDENTITY_EVENTS["withdraw"] == 1 and not IDENTITY["name"]
             assert page.url == base + "/user"
-            page.get_by_role("button", name="申请身份核验", exact=True).click()
+            page.get_by_role("button", name="实名认证", exact=True).click()
             page.get_by_placeholder("请输入 2-10 位中文真实姓名").fill(TEST_REAL_NAME)
-            page.get_by_role("button", name="提交核验申请", exact=True).click()
+            page.get_by_role("button", name="提交认证", exact=True).click()
             expect(page.get_by_text("待人工核验", exact=True)).to_be_visible()
             assert IDENTITY_EVENTS["submit"] == 1 and IDENTITY["name"] == TEST_REAL_NAME
             assert TEST_REAL_NAME not in page.locator("body").text_content()
@@ -265,12 +265,12 @@ def main():
             login(page, "admin")
             page.goto(base + "/admin/users")
             expect(page.get_by_text("待人工核验",exact=True)).to_be_visible()
-            expect(page.get_by_role("button",name="核验申请")).to_be_visible()
+            expect(page.get_by_role("button",name="详情")).to_be_visible()
             assert TEST_REAL_NAME not in page.locator("body").text_content()
             assert TEST_STUID not in page.locator("body").text_content()
             assert "DO-NOT-RENDER-IN-LIST" not in page.locator("body").text_content()
             assert IDENTITY_EVENTS["detail"] == 0 and IDENTITY_EVENTS["history"] == 0
-            page.get_by_role("button", name="核验申请", exact=True).click()
+            page.get_by_role("button", name="详情", exact=True).click()
             dialog = page.locator(".el-dialog:visible")
             decision = dialog.get_by_role("button", name="人工核验通过", exact=True)
             expect(decision).to_be_disabled()
@@ -292,7 +292,7 @@ def main():
             assert TEST_STUID not in page.locator("body").text_content()
             assert "SCHOOL-2026-001" not in page.locator("body").text_content()
             # Re-opening never reuses old raw details or approval authorization.
-            page.get_by_role("button", name="核验申请", exact=True).click()
+            page.get_by_role("button", name="详情", exact=True).click()
             expect(decision).to_be_disabled()
             dialog.get_by_role("button", name="读取待核验资料", exact=True).click()
             expect(decision).to_be_enabled()
@@ -304,7 +304,7 @@ def main():
             assert IDENTITY_EVENTS["approval"] == 0
             reference.fill("SCHOOL-2026-NEW")
             page.get_by_role("button", name="提交人工结论", exact=True).click()
-            expect(page.locator(".el-table").get_by_text("人工核验通过", exact=True)).to_be_visible()
+            expect(page.locator(".el-table .el-tag").get_by_text("已实名", exact=True)).to_be_visible()
             expect(page.locator(".el-dialog:visible")).to_have_count(0)
             assert IDENTITY_EVENTS["approval"] == 1
             assert TEST_REAL_NAME not in page.locator("body").text_content()

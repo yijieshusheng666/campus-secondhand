@@ -52,6 +52,14 @@ async function onRegister() {
     ElMessage.warning('请填写完整信息')
     return
   }
+  if (regForm.username.trim().length < 2 || regForm.username.trim().length > 20) {
+    ElMessage.warning('昵称长度需为2–20个字符')
+    return
+  }
+  if (!/^[a-zA-Z0-9]{4,20}$/.test(regForm.stuid.trim())) {
+    ElMessage.warning('学号需为4–20位字母或数字')
+    return
+  }
   const params = new URLSearchParams()
   params.append('username', regForm.username.trim())
   params.append('stuid', regForm.stuid.trim())
@@ -81,7 +89,7 @@ async function onRegister() {
 
 <template>
   <div class="login-page">
-    <div class="login-card">
+    <el-card class="login-card">
       <el-tabs v-model="activeTab">
         <el-tab-pane label="用户登录" name="login">
           <el-form label-position="top" @submit.prevent="onLogin">
@@ -89,10 +97,10 @@ async function onRegister() {
               <el-input v-model="loginForm.stuid" placeholder="请输入学号" />
             </el-form-item>
             <el-form-item label="密码">
-              <el-input v-model="loginForm.password" type="password" placeholder="请输入密码" autocomplete="current-password" show-password
+              <el-input v-model="loginForm.password" type="password" placeholder="请输入密码" show-password
                 @keyup.enter="onLogin" />
             </el-form-item>
-            <el-button type="primary" class="submit-btn" :loading="submitting" @click="onLogin">登录</el-button>
+            <el-button type="primary" class="submit-btn" @click="onLogin">登录</el-button>
           </el-form>
         </el-tab-pane>
 
@@ -105,14 +113,14 @@ async function onRegister() {
               <el-input v-model="regForm.stuid" placeholder="请输入学号" />
             </el-form-item>
             <el-form-item label="密码">
-              <el-input v-model="regForm.password" type="password" placeholder="12–64位，包含字母和数字" autocomplete="new-password" show-password
+              <el-input v-model="regForm.password" type="password" placeholder="请输入密码" show-password
                 @keyup.enter="onRegister" />
             </el-form-item>
-            <el-button type="primary" class="submit-btn" :loading="submitting" @click="onRegister">注册</el-button>
+            <el-button type="primary" class="submit-btn" @click="onRegister">注册</el-button>
           </el-form>
         </el-tab-pane>
       </el-tabs>
-    </div>
+    </el-card>
   </div>
 </template>
 
@@ -120,21 +128,8 @@ async function onRegister() {
 .login-page {
   display: flex;
   justify-content: center;
-  padding: 48px 0;
+  padding: 60px 0;
 }
-.login-card {
-  width: 100%;
-  max-width: 400px;
-  box-sizing: border-box;
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 24px 28px 28px;
-}
+.login-card { width: 100%; max-width: 400px; }
 .submit-btn { width: 100%; margin-top: 8px; }
-
-@media (max-width: 768px) {
-  .login-page { padding: 20px 0; }
-  .login-card { padding: 18px 16px 20px; }
-}
 </style>

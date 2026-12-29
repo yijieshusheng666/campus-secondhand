@@ -1,4 +1,5 @@
 <script setup>
+import { getPages } from '../../utils/pages.js'
 /**
  * 商品管理 + 商品审核
  *
@@ -8,15 +9,11 @@
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request, { friendlyError } from '../../api'
-import PageNav from '../../components/PageNav.vue'
 import { categories as categoryList, loadCategories } from '../../categories'
 import { GOODS_STATUSES, GOODS_STATUS_TAG } from '../../constants/goods'
 
 const goods = ref([])
 const loading = ref(false)
-const PAGE_SIZE = 30
-const page = ref(1), total = ref(null)
-let sequence = 0
 const kw = ref('')
 const cat = ref('')
 const statusFilter = ref('')
@@ -28,24 +25,27 @@ const auditLogs = ref([])
 const STATUSES = GOODS_STATUSES
 const categories = computed(() => categoryList.value.map(c => c.name))
 
-async function load(next = 1) {
-  const run = ++sequence
-  page.value = typeof next === 'number' ? next : 1
+async function load() {
   loading.value = true
   try {
-    const { data } = await request.get('/admin/goods', { params: { kw: kw.value.trim(), category: cat.value || undefined, status: statusFilter.value || undefined, page: page.value, size: PAGE_SIZE } })
-    if (run !== sequence) return
+    const { data } = await getPages(request, '/admin/goods')
     goods.value = data.data || []
-    selected.value = []
-    total.value = Number.isFinite(data.total) ? data.total : null
   } catch (e) {
-    if (run === sequence) goods.value = []
+    goods.value = []
   } finally {
-    if (run === sequence) loading.value = false
+    loading.value = false
   }
 }
 
-const filtered = computed(() => goods.value)
+const filtered = computed(() => {
+  const k = kw.value.trim().toLowerCase()
+  return goods.value.filter(g => {
+    if (cat.value && g.category !== cat.value) return false
+    if (statusFilter.value && (g.status || '在售') !== statusFilter.value) return false
+    if (k && !(`${g.title} ${g.description || ''}`.toLowerCase().includes(k))) return false
+    return true
+  })
+})
 
 const selectedIds = computed({
   get: () => selected.value,
@@ -156,7 +156,7 @@ async function preview(g) {
   auditLogs.value = []
   detailVisible.value = true
   try {
-    const { data } = await request.get(`/admin/goods/${g.id}/audits`)
+    const { data } = await getPages(request, `/admin/goods/${g.id}/audits`)
     auditLogs.value = data.data || []
   } catch (e) {
     auditLogs.value = []
@@ -175,20 +175,20 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="panel">
+    <el-card shadow="never">
       <div class="toolbar">
         <el-input v-model="kw" placeholder="搜索标题 / 描述" clearable style="width: 220px"
                   @keyup.enter="load" @clear="load" />
-        <el-select v-model="cat" placeholder="全部分类" clearable @change="load" style="width: 140px">
+        <el-select v-model="cat" placeholder="全部分类" clearable style="width: 140px">
           <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
         </el-select>
-        <el-select v-model="statusFilter" placeholder="全部状态" clearable @change="load" style="width: 130px">
+        <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 130px">
           <el-option v-for="s in STATUSES" :key="s" :label="s" :value="s" />
         </el-select>
         <el-button @click="load">查询</el-button>
         <el-button text @click="kw = ''; cat = ''; statusFilter = ''; load()">重置</el-button>
         <span class="grow" />
-        <span class="count">{{ total === null ? '本页 ' + filtered.length + ' 条' : '筛选后 ' + total + ' 条' }}</span>
+        <span class="count">共 {{ filtered.length }} 条</span>
       </div>
 
       <!-- 批量操作条：只在有勾选时出现，避免常驻占空间 -->
@@ -246,8 +246,7 @@ onMounted(async () => {
           </el-table-column>
         </el-table>
       </div>
-      <PageNav :page="page" :size="PAGE_SIZE" :count="filtered.length" :has-next="total === null ? undefined : page * PAGE_SIZE < total" :loading="loading" @change="load" />
-    </div>
+    </el-card>
 
     <el-dialog v-model="detailVisible" :title="detailRow?.title || '商品详情'" width="560px">
       <el-descriptions v-if="detailRow" :column="1" border size="small">
@@ -286,28 +285,21 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.panel {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 18px 20px;
-  margin-bottom: 16px;
-}
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .grow { flex: 1; }
-.count { font-size: 12px; color: var(--ink-muted); }
+.count { font-size: 12px; color: #999; }
 .action-bar {
   display: flex; align-items: center; gap: 10px;
   padding: 8px 12px; margin-bottom: 10px;
-  background: var(--bg-surface); border-radius: 12px;
-  font-size: 13px; color: var(--ink-primary);
+  background: #fff7d6; border-radius: 8px;
+  font-size: 13px; color: var(--ink-color);
 }
 .slide-enter-active, .slide-leave-active { transition: opacity .18s ease, transform .18s ease; }
 .slide-enter-from, .slide-leave-to { opacity: 0; transform: translateY(-4px); }
 /* 表格横向滚动兜底，避免窄屏把布局撑破 */
 .table-wrap { overflow-x: auto; }
-.g-name { font-size: 13px; color: var(--ink-primary); font-weight: 500; }
-.g-desc { font-size: 11px; color: var(--ink-muted); margin-top: 2px; }
+.g-name { font-size: 13px; color: var(--ink-color); font-weight: 500; }
+.g-desc { font-size: 11px; color: #aaa; margin-top: 2px; }
 .price { color: var(--price-color); font-weight: 600; font-variant-numeric: tabular-nums; }
 /* 商品描述是多行文本，必须保留换行并给一个最大高度，
    否则超长描述会把弹窗撑得很高、滚动条忽隐忽现，那又会变成另一种抖动 */
@@ -315,14 +307,10 @@ onMounted(async () => {
   max-height: 180px; overflow-y: auto; }
 .reject-reason { font-size: 12px; color: var(--el-color-danger); margin-left: 8px; }
 .audit-list { margin-top: 14px; }
-.audit-list h4 { margin: 0 0 8px; font-size: 13px; color: var(--ink-primary); }
+.audit-list h4 { margin: 0 0 8px; font-size: 13px; color: var(--ink-color); }
 .audit-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 5px 0; font-size: 12px; border-top: 1px dashed var(--border-hairline); }
-.audit-admin { color: var(--ink-secondary); }
-.audit-time { color: var(--ink-muted); }
+  padding: 5px 0; font-size: 12px; border-top: 1px dashed #eee; }
+.audit-admin { color: #666; }
+.audit-time { color: #aaa; }
 .audit-reason { color: var(--el-color-danger); }
-
-@media (max-width: 768px) {
-  .panel { padding: 14px 16px; }
-}
 </style>

@@ -1,4 +1,5 @@
 <script setup>
+import { getPages } from '../utils/pages.js'
 import { computed, ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -7,10 +8,8 @@ import request from '../api'
 import { categories as categoryList, loadCategories } from '../categories'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { categoryIcon } from '../icons'
-import { avatarUrl } from '../avatars'
 import { formatTime } from '../utils/format'
 import { useAddressBook } from '../composables/useAddressBook'
-import PageNav from '../components/PageNav.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -25,8 +24,6 @@ const goodsList = ref([])
 const activeCategory = ref('全部')
 const keyword = ref('')
 const loading = ref(false)
-const page = ref(1)
-const PAGE_SIZE = 24
 let searchSequence = 0
 const buying = ref(false)
 // 本次搜索实际走的链路：''（浏览）/ 'semantic'（语义召回）/ 'keyword'（关键词兜底）
@@ -45,42 +42,15 @@ const buyForm = ref({ receiver: '', phone: '', address: '' })
 const addresses = useAddressBook()
 const selectedAddress = ref(null)
 
-// 收藏：后端没有收藏接口，纯本地记录（按用户隔离，和客服聊天记录同一套做法）
-const LIKE_PREFIX = 'likedGoods'
-const likedIds = ref(new Set())
-
-function likeKey() {
-  const id = useCurrentUser().value?.id
-  return id ? `${LIKE_PREFIX}:${id}` : `${LIKE_PREFIX}:anon`
-}
-
-function loadLikes() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(likeKey()) || '[]')
-    likedIds.value = new Set(saved)
-  } catch {
-    likedIds.value = new Set()
-  }
-}
-
-function toggleLike(item) {
-  const next = new Set(likedIds.value)
-  if (next.has(item.id)) next.delete(item.id)
-  else next.add(item.id)
-  likedIds.value = next
-  localStorage.setItem(likeKey(), JSON.stringify([...next]))
-}
 
 // —— B3 商品评价：详情页展示这件宝贝收到的评分与评价 ——
 const EMPTY_REVIEW_SUMMARY = { count: 0, avgScore: 0, fromBuyers: 0, fromSellers: 0 }
 const goodsReviews = ref({ summary: { ...EMPTY_REVIEW_SUMMARY }, data: [] })
-const detailReviewPage = ref(1), DETAIL_REVIEW_SIZE = 20
 
-async function loadGoodsReviews(goodsId, next = 1) {
-  detailReviewPage.value = next
+async function loadGoodsReviews(goodsId) {
   try {
     // silent：拿不到评价不影响详情展示，不该为此弹一条错误提示
-    const { data } = await api.get(`/reviews/goods/${goodsId}`, { params: { page: next, size: DETAIL_REVIEW_SIZE }, silent: true })
+    const { data } = await getPages(api, `/reviews/goods/${goodsId}`, { silent: true })
     if (detailGoods.value?.id !== goodsId) return
     goodsReviews.value = {
       summary: data.summary || { ...EMPTY_REVIEW_SUMMARY },
@@ -91,15 +61,13 @@ async function loadGoodsReviews(goodsId, next = 1) {
   }
 }
 
-async function loadGoods(next = 1, sequence = ++searchSequence) {
-  if (typeof next !== 'number') next = 1
-  page.value = next
+async function loadGoods(sequence = ++searchSequence) {
   loading.value = true
   try {
-    const params = { page: next, size: PAGE_SIZE }
+    const params = {}
     if (activeCategory.value !== '全部') params.category = activeCategory.value
     if (keyword.value.trim()) params.keyword = keyword.value.trim()
-    const { data } = await api.get('/goods', { params, silent: true })
+    const { data } = await getPages(api, '/goods', { params, silent: true })
     if (sequence === searchSequence) goodsList.value = Array.isArray(data) ? data : []
   } catch {
     if (sequence === searchSequence) {
@@ -119,9 +87,8 @@ function selectCategory(cate) {
 async function doSearch() {
   const kw = keyword.value.trim()
   const sequence = ++searchSequence
-  page.value = 1
   searchMode.value = ''
-  if (!kw) return loadGoods(1, sequence)
+  if (!kw) return loadGoods(sequence)
   loading.value = true
   try {
     const params = { keyword: kw, topK: 12 }
@@ -131,28 +98,15 @@ async function doSearch() {
     if (data.success && data.semantic && Array.isArray(data.data) && data.data.length) {
       goodsList.value = data.data
       const mode = data.embeddingMode || data.mode
-      searchMode.value = mode === 'vector' ? 'vector' : mode === 'tfidf' ? 'tfidf' : 'ai'
+      searchMode.value = mode === 'vector' ? 'semantic' : 'keyword'
       loading.value = false
       return
     }
   } catch { /* Bounded local keyword search, never label it as semantic. */ }
   if (sequence !== searchSequence) return
   searchMode.value = 'keyword'
-  await loadGoods(1, sequence)
+  await loadGoods(sequence)
 }
-
-function keywordOnly() {
-  searchMode.value = 'keyword'
-  loadGoods(1)
-}
-
-const searchLabel = computed(() => ({
-  vector: '语义向量检索 · 推荐候选',
-  tfidf: 'TF-IDF 检索 · 词项候选',
-  ai: 'AI 检索候选（未报告检索模式）',
-  keyword: '关键词匹配'
-})[searchMode.value] || '')
-const candidateMode = computed(() => ['vector', 'tfidf', 'ai'].includes(searchMode.value))
 
 async function showDetail(goods) {
   detailGoods.value = goods
@@ -233,6 +187,10 @@ async function confirmOrder() {
     }
   }
 
+  if (!/^[+0-9() -]{6,30}$/.test(phone) || receiver.length > 100 || address.length > 255) {
+    ElMessage.warning('请检查收货人、电话格式和地址长度')
+    return
+  }
   buying.value = true
   try {
     const { data } = await api.post('/orders', {
@@ -254,7 +212,6 @@ async function confirmOrder() {
 }
 
 onMounted(async () => {
-  loadLikes()
   await loadCategories()
   loadGoods()
   openFromQuery()
@@ -277,29 +234,24 @@ async function openFromQuery() {
 
 <template>
   <div class="home">
-    <!-- 搜索胶囊：整条可提交，右端品牌色圆钮 -->
-    <form class="search-pill" @submit.prevent="doSearch">
-      <svg class="search-pill__icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
-        stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <circle cx="11" cy="11" r="7" />
-        <path d="M20 20l-3.6-3.6" />
-      </svg>
-      <el-input v-model="keyword" class="search-pill__field" placeholder="搜索教材、数码、课程号（如 CS101）"
-        clearable @clear="doSearch" />
-      <button type="submit" class="search-pill__submit" aria-label="搜索">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"
-          stroke-linecap="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="7" />
-          <path d="M20 20l-3.6-3.6" />
-        </svg>
-      </button>
-    </form>
+    <!-- 顶部黄色横幅 + 搜索（自定义校园元素） -->
+    <section class="hero">
+      <div class="hero-info">
+        <h2 class="hero-title">同学，淘点好物再走吧 🎓</h2>
+        <p class="hero-sub">校园里的二手宝贝 · 学长学姐放心转</p>
+      </div>
+      <div class="hero-search">
+        <el-input v-model="keyword" placeholder="搜校园好物，比如 MacBook、高数书" size="large" clearable
+          @keyup.enter="doSearch" @clear="doSearch" />
+        <el-button type="primary" size="large" round @click="doSearch">搜一搜</el-button>
+      </div>
+    </section>
 
-    <!-- 分类：文字 + 2px 下划线激活态 -->
+    <!-- 分类胶囊 -->
     <div class="cate-bar">
       <div v-for="c in categories" :key="c.name" class="cate-chip" :class="{ active: activeCategory === c.name }"
         @click="selectCategory(c.name)">
-        <img loading="lazy" v-if="categoryIcon(c.name)" class="cate-icon" :src="categoryIcon(c.name)" :alt="c.name">
+        <img  loading="lazy" v-if="categoryIcon(c.name)" class="cate-icon" :src="categoryIcon(c.name)" :alt="c.name">
         <span v-else class="cate-emoji">{{ c.emoji }}</span>
         <span>{{ c.name }}</span>
       </div>
@@ -308,77 +260,63 @@ async function openFromQuery() {
     <!-- 搜索链路提示：让"这次是怎么找到的"可见 -->
     <div v-if="keyword.trim() && searchMode" class="search-mode">
       <span class="sm-tag" :class="searchMode">
-        {{ searchLabel }}
+        {{ searchMode === 'semantic' ? '🤖 语义匹配 · 按意思找货' : '🔤 关键词匹配' }}
       </span>
-      <span class="sm-count">本页 {{ goodsList.length }} 件</span>
-      <el-button v-if="candidateMode" text type="primary" @click="keywordOnly">查看全部关键词匹配</el-button>
+      <span class="sm-count">共 {{ goodsList.length }} 件</span>
     </div>
 
-    <!-- 宝贝卡片流：无边框画廊 -->
+    <!-- 宝贝卡片流 -->
     <div class="feed" v-loading="loading">
       <el-empty v-if="!loading && goodsList.length === 0"
         :description="keyword.trim() ? '没找到匹配的宝贝，换个说法试试' : '这个分类暂无宝贝，去看看别的吧'" />
       <div class="feed-grid">
-        <article v-for="item in goodsList" :key="item.id" class="goods-card" @click="showDetail(item)">
-          <div class="goods-card__media">
-            <img v-img-fallback loading="lazy" :src="item.images?.[0]?.imageUrl" :alt="item.title">
-            <button type="button" class="heart-btn" :class="{ 'is-liked': likedIds.has(item.id) }"
-              :aria-label="likedIds.has(item.id) ? '取消收藏' : '收藏'" @click.stop="toggleLike(item)">
-              <svg viewBox="0 0 24 24" width="18" height="18" :fill="likedIds.has(item.id) ? 'currentColor' : 'none'"
-                stroke="currentColor" stroke-width="1.8">
-                <path d="M12 20.5s-7.5-4.7-9.5-9.1C1 8.1 3.1 4.5 6.8 4.5c2 0 3.7 1.1 5.2 2.8 1.5-1.7 3.2-2.8 5.2-2.8 3.7 0 5.8 3.6 4.3 6.9-2 4.4-9.5 9.1-9.5 9.1z" />
-              </svg>
-            </button>
+        <div v-for="item in goodsList" :key="item.id" class="goods-card">
+          <img v-img-fallback loading="lazy" class="gc-img" :src="item.images?.[0]?.imageUrl" alt="宝贝" @click="showDetail(item)">
+          <div class="gc-body">
+            <div class="gc-title" @click="showDetail(item)">{{ item.title }}</div>
+            <div class="gc-tags">
+              <span class="gc-tag gc-tag-school">🎓 校园面交</span>
+              <span class="gc-tag gc-tag-student">学生自用</span>
+            </div>
+            <div class="gc-bottom">
+              <div class="gc-price">¥<span class="gc-price-num">{{ item.price }}</span></div>
+              <div class="gc-actions">
+                <el-button size="small" round class="chat-btn" @click="contactSeller(item)">聊一聊</el-button>
+                <el-button type="primary" size="small" round class="want-btn" @click="openBuy(item)">我想要</el-button>
+              </div>
+            </div>
           </div>
-          <h3 class="goods-card__title">{{ item.title }}</h3>
-          <div class="goods-card__meta">
-            {{ item.category }}<template v-if="item.courseCode"> · {{ item.courseCode }}</template>
-          </div>
-          <div class="goods-card__price">¥<span>{{ item.price }}</span></div>
-        </article>
+        </div>
       </div>
     </div>
-    <PageNav v-if="!candidateMode" :page="page" :size="PAGE_SIZE" :count="goodsList.length" :loading="loading" @change="loadGoods" />
   </div>
 
   <!-- 宝贝详情 -->
-  <el-dialog v-model="detailVisible" width="860px" class="detail-dialog">
+  <el-dialog v-model="detailVisible" title="宝贝详情" width="560px" round>
     <div v-if="detailGoods" class="detail">
-      <div class="detail-media">
-        <img v-img-fallback loading="lazy" :src="detailGoods.images?.[0]?.imageUrl" :alt="detailGoods.title">
-      </div>
-
+      <img v-img-fallback loading="lazy" class="detail-img" :src="detailGoods.images?.[0]?.imageUrl" alt="宝贝">
       <div class="detail-info">
-        <div class="detail-tags">
-          <span class="pill">{{ detailGoods.category }}</span>
-          <span v-if="detailGoods.courseCode" class="pill">{{ detailGoods.courseCode }}</span>
-        </div>
-        <h2 class="detail-title">{{ detailGoods.title }}</h2>
         <div class="detail-price">¥<span>{{ detailGoods.price }}</span></div>
-
-        <div class="detail-seller">
-          <el-avatar :size="42" class="seller-avatar" :src="avatarUrl(sellerInfo)">
-            {{ sellerName?.charAt(0) || '?' }}
-          </el-avatar>
-          <div class="seller-main">
-            <div class="seller-name">
-              {{ sellerName || '—' }}
-              <span v-if="sellerInfo?.verified" class="seller-verified">人工身份核验通过</span>
-            </div>
-            <div class="seller-credit">
-              信用 {{ sellerInfo?.creditScore ?? 60 }} 分 · {{ sellerInfo?.creditLevel || '新用户' }}
-              <template v-if="sellerInfo?.reviewCount"> · {{ sellerInfo.reviewCount }} 笔评价</template>
-            </div>
-          </div>
+        <div class="detail-title">{{ detailGoods.title }}</div>
+        <div class="detail-tags">
+          <span class="gc-tag gc-tag-school">🎓 校园面交</span>
+          <span class="gc-tag gc-tag-cate">{{ detailGoods.category }}</span>
         </div>
-
+        <div class="detail-seller">
+          卖家：{{ sellerName || '—' }}
+          <el-tag v-if="sellerInfo?.verified" size="small" type="success" class="seller-tag">已实名</el-tag>
+          <el-tag size="small" type="info" class="seller-tag">
+            信用 {{ sellerInfo?.creditScore ?? 60 }} 分 · {{ sellerInfo?.creditLevel || '新用户' }}
+          </el-tag>
+        </div>
+        <div class="detail-desc-title">宝贝描述</div>
         <p class="detail-desc">{{ detailGoods.description || '暂无描述' }}</p>
 
         <el-collapse class="detail-extra">
-          <!-- B3 商品评价：买家评卖家 + 卖家评买家，双向可见 -->
+        <!-- B3 商品评价：买家评卖家 + 卖家评买家，双向可见 -->
           <el-collapse-item name="review">
             <template #title>
-              <span class="extra-title">商品评价</span>
+              <span class="extra-title">💬 商品评价</span>
               <span v-if="goodsReviews.summary.count" class="extra-badge score">
                 ★{{ goodsReviews.summary.avgScore }} · {{ goodsReviews.summary.count }} 条
               </span>
@@ -400,7 +338,6 @@ async function openFromQuery() {
               <div class="rv-time">{{ formatTime(r.createdAt, 'minute') }}</div>
             </div>
 
-            <PageNav :page="detailReviewPage" :size="DETAIL_REVIEW_SIZE" :count="goodsReviews.data.length" @change="p => loadGoodsReviews(detailGoods.id, p)" />
             <div class="rv-foot">
               <span v-if="goodsReviews.summary.count" class="rv-stat">
                 买家评价 {{ goodsReviews.summary.fromBuyers }} 条 ·
@@ -417,7 +354,7 @@ async function openFromQuery() {
     <template #footer>
       <el-button round @click="detailVisible = false">关闭</el-button>
       <el-button round @click="contactSeller(detailGoods)">联系卖家</el-button>
-      <el-button type="primary" round :disabled="detailGoods?.status !== '在售'" @click="buyFromDetail">我想要</el-button>
+      <el-button type="primary" round @click="buyFromDetail">我想要</el-button>
     </template>
   </el-dialog>
 
@@ -442,12 +379,11 @@ async function openFromQuery() {
     <h4 class="block-title">或输入新地址</h4>
     <el-input v-model="buyForm.receiver" placeholder="收货人" style="margin-bottom: 10px" />
     <el-input v-model="buyForm.phone" placeholder="联系电话" style="margin-bottom: 10px" />
-    <el-input v-model="buyForm.address" type="textarea" placeholder="详细地址" maxlength="255" />
-    <el-alert title="此处仅创建待模拟付款订单，30分钟内未操作将自动取消，不发生真实资金交易。" type="info" :closable="false" show-icon style="margin-top:12px" />
+    <el-input v-model="buyForm.address" type="textarea" placeholder="详细地址" />
 
     <template #footer>
       <el-button round @click="buyVisible = false">取消</el-button>
-      <el-button type="primary" round :loading="buying" @click="confirmOrder">确认下单（模拟）</el-button>
+      <el-button type="primary" round @click="confirmOrder">确认付款</el-button>
     </template>
   </el-dialog>
 </template>
@@ -455,83 +391,97 @@ async function openFromQuery() {
 <style scoped>
 .home { display: block; }
 
-/* ---------- 搜索胶囊 ---------- */
-.search-pill {
-  max-width: 680px;
-  margin: 4px auto 0;
+/* 顶部横幅 */
+.hero {
+  background: linear-gradient(120deg, #ffd21e 0%, #ffc400 60%, #ffb800 100%);
+  border-radius: 16px;
+  padding: 22px 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+  box-shadow: 0 4px 14px rgba(255, 184, 0, 0.3);
 }
-.search-pill__icon {
-  flex: 0 0 auto;
-  color: var(--ink-muted);
-}
-.search-pill__field { flex: 1; min-width: 0; }
-.search-pill__field :deep(.el-input__wrapper) {
-  background: transparent;
-  border-color: transparent;
-  padding: 0 8px;
-  box-shadow: none !important;
-}
-.search-pill__field :deep(.el-input__inner) {
-  height: 40px;
-  font-size: 15px;
-  color: var(--ink-primary);
-}
-.search-pill__field :deep(.el-input__inner::placeholder) { color: var(--ink-muted); }
-
+.hero-title { font-size: 22px; color: var(--ink-color); font-weight: bold; }
+.hero-sub { font-size: 13px; color: #6b5400; margin-top: 6px; }
+.hero-search { display: flex; gap: 10px; flex: 1; max-width: 460px; min-width: 280px; }
 .search-mode {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 4px 14px;
+  padding: 10px 4px 0;
 }
 .sm-tag {
   font-size: 12px;
-  padding: 4px 12px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-surface);
-  color: var(--ink-secondary);
+  padding: 3px 10px;
+  border-radius: 12px;
+  background: #fff3c2;
+  color: #8a6100;
 }
-.sm-tag.semantic { background: var(--brand-accent-soft); color: var(--brand-accent); }
-.sm-count { font-size: 12px; color: var(--ink-muted); }
+.sm-tag.semantic { background: #e8f3ff; color: #1a5fb4; }
+.sm-count { font-size: 12px; color: #999; }
 
-/* ---------- 分类栏 ---------- */
-.cate-bar {
-  display: flex;
-  gap: 28px;
-  margin: 26px 0 22px;
-  overflow-x: auto;
-  scrollbar-width: none;
+/* C3/C4 详情弹窗里的附加区 */
+.detail-extra { margin-top: 12px; }
+.extra-title { font-size: 14px; font-weight: 600; color: var(--ink-color); }
+.extra-badge {
+  margin-left: 8px;
+  font-size: 11px;
+  color: #8a6100;
+  background: #fff3c2;
+  border-radius: 8px;
+  padding: 1px 8px;
 }
-.cate-bar::-webkit-scrollbar { display: none; }
-.cate-chip {
-  position: relative;
+/* B3 商品评价 */
+.rv-item { padding: 10px 0; border-top: 1px solid #f0f0f0; }
+.rv-item:first-of-type { border-top: none; }
+.rv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rv-name { font-size: 13px; font-weight: 600; color: var(--ink-color); }
+.rv-text { font-size: 13px; color: #555; line-height: 1.6; margin: 6px 0 4px; }
+.rv-time { font-size: 11px; color: #bbb; }
+.rv-foot {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 0 2px 14px;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #eee;
+}
+.rv-stat { font-size: 12px; color: #999; }
+.extra-badge.score { background: #fff3c2; color: #8a6100; }
+.seller-tag { margin-left: 6px; }
+.hero-search :deep(.el-input__wrapper) { border-radius: 20px; }
+
+/* 分类胶囊 */
+.cate-bar {
+  display: flex;
+  gap: 10px;
+  margin: 16px 0 18px;
+  flex-wrap: wrap;
+}
+.cate-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  background: #fff;
+  border-radius: 20px;
   font-size: 14px;
-  color: var(--ink-secondary);
+  color: #333;
   cursor: pointer;
+  border: 1px solid #f0f0f0;
+  transition: all 0.2s;
   user-select: none;
-  white-space: nowrap;
-  flex: 0 0 auto;
-  transition: color 180ms ease;
 }
-.cate-chip::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: var(--ink-primary);
-  transform: scaleX(0);
-  transform-origin: center;
-  transition: transform 240ms var(--ease-smooth);
+.cate-chip:hover { border-color: #ffd21e; background: #fffbea; }
+.cate-chip.active {
+  background: var(--ink-color);
+  color: #ffd21e;
+  border-color: var(--ink-color);
+  font-weight: 600;
 }
-.cate-chip:hover { color: var(--ink-primary); }
-.cate-chip.active { color: var(--ink-primary); font-weight: 600; }
-.cate-chip.active::after { transform: scaleX(1); }
 /* 分类图标：图片本身已带圆角透明，深浅底色都不露白角；高度和文字行高对齐，
    这样「全部」（emoji 兜底）和带图标的胶囊高度一致 */
 .cate-icon {
@@ -543,207 +493,191 @@ async function openFromQuery() {
 }
 .cate-emoji { font-size: 15px; line-height: 20px; }
 
-/* ---------- 宝贝卡片流 ---------- */
+/* 宝贝卡片流 */
 .feed { min-height: 300px; }
 .feed-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 28px 22px;
+  grid-template-columns: repeat(auto-fill, minmax(216px, 1fr));
+  gap: 14px;
 }
-.goods-card__title {
-  margin: 12px 0 4px;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.45;
-  color: var(--ink-primary);
+.goods-card {
+  background: #fff;
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.2s, box-shadow 0.2s;
+  border: 1px solid #f2f2f2;
+}
+.goods-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+}
+.gc-img {
+  width: 100%;
+  height: 175px;
+  object-fit: cover;
+  display: block;
+  background: #eee;
+}
+.gc-body { padding: 10px 12px 12px; }
+.gc-title {
+  font-size: 14px;
+  color: #222;
+  line-height: 1.4;
+  height: 40px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  margin-bottom: 8px;
 }
-.goods-card__meta {
-  font-size: 13px;
-  color: var(--ink-secondary);
-  margin-bottom: 6px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.goods-card__price { font-size: 14px; }
-.goods-card__price span { font-size: 18px; margin-left: 1px; }
-.goods-card .heart-btn {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-}
-
-/* ---------- 详情弹窗 ---------- */
-.detail {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 32px;
-}
-.detail-media {
-  border-radius: var(--radius-card);
-  overflow: hidden;
-  background: var(--bg-surface);
-  aspect-ratio: 1 / 1;
-}
-.detail-media img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-.detail-info {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.detail-tags { display: flex; gap: 8px; flex-wrap: wrap; }
-.detail-title {
-  margin: 14px 0 10px;
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.35;
-  color: var(--ink-primary);
-}
-.detail-price {
-  color: var(--price-color);
-  font-weight: 700;
-  font-size: 16px;
-  font-variant-numeric: tabular-nums;
-}
-.detail-price span { font-size: 30px; margin-left: 2px; }
-
-.detail-seller {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 18px 0 16px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-}
-.seller-avatar {
-  flex-shrink: 0;
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  font-weight: 600;
-}
-.seller-main { min-width: 0; flex: 1; }
-.seller-name {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-.seller-credit { font-size: 12px; color: var(--ink-secondary); margin-top: 2px; }
-.seller-verified {
-  flex-shrink: 0;
+.gc-tags { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.gc-tag {
   font-size: 11px;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  padding: 3px 9px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-surface);
+  padding: 1px 7px;
+  border-radius: 4px;
+  line-height: 18px;
 }
+.gc-tag-school { background: #fff3c2; color: #8a6100; }
+.gc-tag-student { background: #e8f7ee; color: #1a9e5c; }
+.gc-tag-cate { background: #eef4ff; color: #3a6fd8; }
+.gc-bottom { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.gc-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.gc-price { color: var(--price-color); font-weight: bold; font-size: 14px; white-space: nowrap; }
+.gc-price-num { font-size: 19px; margin-left: 1px; }
+.want-btn { padding: 6px 12px; }
+.chat-btn { padding: 6px 10px; font-size: 12px; }
 
-.detail-desc {
-  margin: 0 0 16px;
-  font-size: 14px;
-  line-height: 1.75;
-  color: var(--ink-primary);
-}
+/* 详情弹窗 */
+.detail { display: flex; gap: 16px; }
+.detail-img { width: 200px; height: 200px; object-fit: cover; border-radius: 12px; flex-shrink: 0; background: #eee; }
+.detail-info { flex: 1; }
+.detail-price { color: var(--price-color); font-size: 16px; font-weight: bold; margin-bottom: 8px; }
+.detail-price span { font-size: 24px; }
+.detail-title { font-size: 17px; font-weight: bold; margin-bottom: 10px; line-height: 1.4; }
+.detail-tags { display: flex; gap: 6px; margin-bottom: 10px; }
+.detail-seller { font-size: 13px; color: #666; margin-bottom: 12px; }
+.detail-desc-title { font-size: 13px; color: #666; margin-bottom: 6px; }
+.detail-desc { font-size: 14px; line-height: 1.6; color: #333; }
 
-/* C3/C4 详情弹窗里的附加区 */
-.detail-extra { border-top: 1px solid var(--border-hairline); }
-.extra-title { font-size: 14px; font-weight: 600; color: var(--ink-primary); }
-.extra-badge {
-  margin-left: 8px;
-  font-size: 11px;
-  color: var(--ink-secondary);
-  background: var(--bg-surface);
-  border-radius: var(--radius-pill);
-  padding: 2px 10px;
-}
-/* B3 商品评价 */
-.rv-item { padding: 10px 0; border-top: 1px solid var(--border-hairline); }
-.rv-item:first-of-type { border-top: none; }
-.rv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.rv-name { font-size: 13px; font-weight: 600; color: var(--ink-primary); }
-.rv-text { font-size: 13px; color: var(--ink-secondary); line-height: 1.6; margin: 6px 0 4px; }
-.rv-time { font-size: 11px; color: var(--ink-muted); }
-.rv-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-hairline);
-}
-.rv-stat { font-size: 12px; color: var(--ink-secondary); }
-
-/* ---------- 确认订单弹窗 ---------- */
+/* 确认订单弹窗 */
 .order-goods {
-  background: var(--bg-surface);
+  background: #fffbea;
   padding: 12px;
-  border-radius: var(--radius-card);
+  border-radius: 10px;
   display: flex;
   gap: 12px;
   margin-bottom: 16px;
 }
-.order-goods img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; }
-.order-goods-title { font-weight: 600; margin-bottom: 6px; }
-.order-goods-price { color: var(--price-color); font-size: 17px; font-weight: 700; }
+.order-goods img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; }
+.order-goods-title { font-weight: bold; margin-bottom: 6px; }
+.order-goods-price { color: var(--price-color); font-size: 17px; font-weight: bold; }
 .block-title { margin: 14px 0 8px; font-size: 14px; }
-.addr-empty { color: var(--ink-muted); font-size: 13px; margin-bottom: 8px; }
+.addr-empty { color: #999; font-size: 13px; margin-bottom: 8px; }
 .addr-item {
-  padding: 12px;
-  border: 1px solid var(--border-hairline);
-  border-radius: 12px;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 10px;
   margin-bottom: 8px;
   cursor: pointer;
-  transition: border-color 180ms ease, background-color 180ms ease;
 }
-.addr-item:hover { border-color: var(--ink-primary); }
-.addr-item.selected { border-color: var(--ink-primary); background: var(--bg-surface); }
-.addr-name { font-weight: 600; }
-.addr-detail { font-size: 13px; color: var(--ink-secondary); margin-top: 4px; }
+.addr-item:hover { border-color: #ffd21e; }
+.addr-item.selected { border-color: #ffd21e; background: #fffbea; }
+.addr-name { font-weight: bold; }
+.addr-detail { font-size: 13px; color: #666; margin-top: 4px; }
 
 /* ============================================================
    移动端适配（≤768px）
    ============================================================ */
 @media (max-width: 768px) {
-  .search-pill { margin-top: 0; }
-
-  /* 分类：7 个横排会换行成 3 行、把首屏挤没，改成横向滚动一行 */
-  .cate-bar {
-    margin: 18px 0 16px;
-    gap: 20px;
+  /* 横幅：桌面是「文字左 / 搜索右」，手机上改成上下堆叠 */
+  .hero {
+    padding: 16px;
+    gap: 12px;
+    border-radius: 12px;
+    flex-direction: column;
+    align-items: stretch;
   }
-  .cate-chip { padding-bottom: 12px; font-size: 13px; }
+  .hero-title { font-size: 18px; }
+  .hero-sub { font-size: 12px; }
 
-  /* 商品流：桌面 4 列 → 手机上两列瀑布 */
+  /* min-width: 280px 在 320px 屏上会让整行溢出（280 + 按钮 + gap > 320），必须解掉 */
+  .hero-search {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+    gap: 8px;
+  }
+  /* 搜索框和按钮在窄屏上并排太挤，按钮收窄成一个图标式的短词 */
+  .hero-search .el-button {
+    flex: 0 0 auto;
+    padding: 0 14px;
+  }
+
+  /* 分类胶囊：7 个横排会换行成 3 行、把首屏挤没，改成横向滚动一行 */
+  .cate-bar {
+    margin: 12px 0 14px;
+    gap: 8px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    /* 左右各留 2px 负边距补偿，让首尾胶囊贴边时不被裁掉圆角 */
+    padding: 2px;
+  }
+  .cate-bar::-webkit-scrollbar { display: none; }
+  .cate-chip {
+    flex: 0 0 auto;         /* 不压缩，否则文字被挤成竖排 */
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+
+  /* 商品流：桌面 auto-fill 最小 216px → 375px 上只能排 1 列，
+     手机上要的是「两列瀑布」。148px 是实测能放下 ¥2899 这种价位的下限。 */
   .feed-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 20px 12px;
+    gap: 10px;
   }
-  .goods-card__title { font-size: 13px; margin: 8px 0 3px; }
-  .goods-card__meta { font-size: 12px; margin-bottom: 4px; }
-  .goods-card__price span { font-size: 16px; }
-  .goods-card .heart-btn { top: 8px; right: 8px; width: 30px; height: 30px; }
+  /* 图片高度跟随宽度，不再是桌面固定的 175px（两列时卡片只有约 175px 宽） */
+  .gc-img {
+    height: auto;
+    aspect-ratio: 1 / 1;
+  }
+  .gc-body { padding: 8px 9px 10px; }
+  .gc-title { font-size: 13px; height: 36px; margin-bottom: 6px; }
+  /* 标签在窄卡片上会折两行，去掉「学生自用」这类装饰性标签的换行压力 */
+  .gc-tags { gap: 4px; margin-bottom: 6px; }
+  .gc-tag { font-size: 10px; padding: 0 5px; line-height: 16px; }
+
+  /* 价格 + 两个按钮在 ~165px 宽的卡片里放不下一行，改成上下两行：
+     上排价格，下排两个等宽按钮（也顺带把点击区域做大了） */
+  .gc-bottom {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .gc-price { font-size: 13px; }
+  .gc-price-num { font-size: 17px; }
+  .gc-actions { gap: 6px; }
+  .gc-actions .el-button {
+    flex: 1;
+    min-width: 0;
+    margin-left: 0;
+    padding: 6px 0;
+  }
+  .want-btn, .chat-btn { padding: 6px 0; font-size: 12px; }
 
   /* 详情弹窗：左图右文改成上图下文 */
-  .detail { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .detail-media { aspect-ratio: 4 / 3; }
-  .detail-title { font-size: 18px; margin: 10px 0 6px; }
-  .detail-price span { font-size: 24px; }
-  .detail-seller { margin: 14px 0 12px; padding: 10px 12px; flex-wrap: wrap; }
+  .detail { flex-direction: column; gap: 12px; }
+  .detail-img {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1 / 1;
+    max-height: 240px;
+    border-radius: 10px;
+  }
+  .detail-title { font-size: 16px; }
+  .detail-price span { font-size: 21px; }
   .detail-desc { font-size: 13px; }
 
   /* 评价区页脚：统计文字和按钮并排会换行错位，允许折行 */
@@ -751,7 +685,10 @@ async function openFromQuery() {
 }
 
 @media (max-width: 480px) {
-  .feed-grid { gap: 16px 10px; }
-  .cate-bar { gap: 16px; }
+  .hero-title { font-size: 16px; }
+  .feed-grid { gap: 8px; }
+  .gc-img { aspect-ratio: 1 / 1; }
+  /* 小屏上「聊一聊」两个字 + 图标容易超宽，再收一档 */
+  .want-btn, .chat-btn { font-size: 11.5px; }
 }
 </style>

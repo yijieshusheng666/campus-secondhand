@@ -36,6 +36,10 @@ export function routeRedirect({ requiresAuth, adminOnly, path, fullPath }, user)
   return null
 }
 
+export function isRouteId(value) {
+  return typeof value === 'string' && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))
+}
+
 export function validStrongPassword(value) {
   return typeof value === 'string' && value.length >= 12 && value.length <= 64
     && new TextEncoder().encode(value).length <= 72 && /[a-zA-Z]/.test(value) && /[0-9]/.test(value)

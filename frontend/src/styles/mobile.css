@@ -28,10 +28,11 @@ html {
     -webkit-tap-highlight-color: transparent;
   }
 
-  /* 触屏没有 hover。桌面端的图片放大在手机上会「粘住」，
-     表现为点过一张卡片后它一直停在放大态。统一在移动端取消。 */
-  .goods-card:hover .goods-card__media img {
+  /* 触屏没有 hover。桌面端的 transform: translateY(-3px) 在手机上会「粘住」，
+     表现为点过一张卡片后它一直浮着。统一在移动端取消 hover 位移。 */
+  .goods-card:hover {
     transform: none;
+    box-shadow: none;
   }
 
   /* 输入框字号必须 ≥16px，否则 iOS 聚焦时会自动放大整个页面，
@@ -52,12 +53,11 @@ html {
    表现为右侧被裁掉、按钮点不到。这里统一压成视口宽度的 92%。
    用 max-width 兜住大屏，避免平板上被拉成一条超宽弹窗。 */
 @media (max-width: 768px) {
-  html .el-dialog {
+  .el-dialog {
     width: 92vw !important;
     max-width: 560px;
     margin: 12vh auto 0 !important;
     border-radius: 14px !important;
-    padding: 16px !important;
   }
 
   /* 长内容（商品详情、知识条目预览）在手机上会超出屏幕，
@@ -171,6 +171,11 @@ html {
   .el-tabs__nav {
     white-space: nowrap;
   }
+
+  /* 卡片类容器统一收紧内边距，手机上 20px 的留白很浪费 */
+  .el-card__body {
+    padding: 12px;
+  }
 }
 
 /* ---------- 安全区（刘海屏 / 底部手势条） ---------- */
@@ -179,5 +184,11 @@ html {
   iPhone 从 12 开始底部有 home indicator。position: fixed 的元素如果贴着
   底边，会被手势条压住一部分（点不动）。env(safe-area-inset-*) 需要
   index.html 的 viewport 里加 viewport-fit=cover 才生效。
-  .ai-fab / .ai-panel 的安全区留白写在 theme.css 的移动端断点里。
 */
+@media (max-width: 768px) {
+  .chat-fab {
+    right: calc(12px + env(safe-area-inset-right, 0px)) !important;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+    top: auto !important;
+  }
+}

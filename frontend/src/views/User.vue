@@ -1,15 +1,14 @@
 <script setup>
+import { getPages } from '../utils/pages.js'
 import { reactive, ref, computed, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
 import request from '../api'
 import { useAddressBook } from '../composables/useAddressBook'
-import PageNav from '../components/PageNav.vue'
-import UserDisputes from '../components/UserDisputes.vue'
 import ReviewDialog from '../components/ReviewDialog.vue'
 import { statusIcon, escrowIcon, actionIcon } from '../icons'
-import { escrowTag, statusTag, escrowLabel } from '../constants/order'
+import { escrowTag, statusTag } from '../constants/order'
 import { GOODS_STATUS_TAG } from '../constants/goods'
 import { categories as categoryList, loadCategories } from '../categories'
 import { AVATARS, avatarUrl } from '../avatars'
@@ -26,8 +25,6 @@ const api = useApiRequest('操作失败，请检查后端服务')
 
 // 我的商品
 const myGoods = ref([])
-const PAGE_SIZE = 20
-const goodsPage = ref(1), salesPage = ref(1), reviewPage = ref(1)
 const selectedIds = ref([])
 
 // 售出记录
@@ -123,14 +120,13 @@ async function withdrawVerification() {
 const credit = ref({ creditScore: 60, avgScore: 0, reviewCount: 0, creditLevel: '新用户' })
 const reviews = ref([])
 
-async function loadReviews(next = reviewPage.value) {
-  reviewPage.value = typeof next === 'number' ? next : 1
+async function loadReviews() {
   if (!user.value) return
   try {
     // silent：同上，评价加载失败不影响页面其他部分
-    const { data } = await api.get('/reviews', { params: { page: reviewPage.value, size: PAGE_SIZE }, silent: true })
+    const { data } = await getPages(api, '/reviews', { fields: ['data', 'sent'], silent: true })
     reviews.value = data.data || []
-    // 评价分页和订单分页独立，已评价标志按当前订单逐项查询。
+    reviewedOrderIds.value = new Set(data.sent.map(review => review.orderId))
     if (data.credit) credit.value = data.credit
   } catch (e) {
     // 评价加载失败不影响页面其他部分
@@ -153,12 +149,13 @@ function onSaleReviewed() {
 }
 
 function openVerifyDialog() {
-  if (withdrawing.value || verifying.value || !verifyReady.value) return
+  if (withdrawing.value || verifying.value) return
+  if (!verifyReady.value) return loadVerifyStatus({ silent: false })
   if (verified.value) {
     ElMessage.info('当前校园身份已由管理员依据校方记录人工核验。')
     return
   }
-  if (verificationStatus.value === 'PENDING') return
+  if (verificationStatus.value === 'PENDING') return withdrawVerification()
   verifyForm.value.realName = ''
   verifyVisible.value = true
 }
@@ -223,12 +220,12 @@ function openNameDialog() {
 }
 
 async function saveNickname() {
-  if (!newName.value.trim()) {
-    ElMessage.warning('请输入昵称')
+  if (newName.value.trim().length < 2 || newName.value.trim().length > 20) {
+    ElMessage.warning('昵称长度需为2–20个字符')
     return
   }
   try {
-    const { data } = await api.post('/user/update', { id: user.value.id, username: newName.value.trim() })
+    const { data } = await api.post('/user/update', { username: newName.value.trim() })
     if (data.success) {
       patchUser({ username: newName.value.trim() })
       nameDialog.value = false
@@ -236,9 +233,7 @@ async function saveNickname() {
     } else {
       ElMessage.error(data.message || '修改失败')
     }
-  } catch (e) {
-    ElMessage.error('网络错误，请检查后端服务')
-  }
+  } catch { /* useApiRequest 已提示 */ }
 }
 
 // 更换头像：只在内置的 4 张之间选，选中项存到后端 users.avatar，前端写进共享会话对象
@@ -255,7 +250,7 @@ async function saveAvatar() {
   }
   savingAvatar.value = true
   try {
-    const { data } = await api.post('/user/update', { id: user.value.id, avatar: selectedAvatar.value })
+    const { data } = await api.post('/user/update', { avatar: selectedAvatar.value })
     if (data.success) {
       // 写进共享会话对象：导航栏右上角、聊天面板里的头像会立刻一起变
       patchUser({ avatar: selectedAvatar.value })
@@ -272,11 +267,10 @@ async function saveAvatar() {
 }
 
 // 我的商品：包含全部状态（待审核 / 在售 / 已下架 / 已售 / 未通过）
-async function loadMyGoods(next = goodsPage.value) {
-  goodsPage.value = typeof next === 'number' ? next : 1
+async function loadMyGoods() {
   if (!user.value) return
   try {
-    const { data } = await request.get('/goods/mine', { params: { page: goodsPage.value, size: PAGE_SIZE } })
+    const { data } = await getPages(request, '/goods/mine')
     myGoods.value = data
     selectedIds.value = []
   } catch (e) {
@@ -397,19 +391,13 @@ async function batchOffShelf() {
 }
 
 // 售出记录（卖家视角）
-async function loadSales(next = salesPage.value) {
-  salesPage.value = typeof next === 'number' ? next : 1
+async function loadSales() {
   if (!user.value) return
   try {
     // silent：下面 catch 里已有更具体的中文提示
-    const { data } = await api.get('/orders',
-      { params: { role: 'seller', page: salesPage.value, size: PAGE_SIZE }, silent: true })
+    const { data } = await getPages(api, '/orders',
+      { params: { role: 'seller' }, silent: true })
     sales.value = Array.isArray(data) ? data : []
-    const flags = await Promise.all(sales.value.filter(o => o.status === '已完成').map(async o => {
-      try { const { data } = await api.get('/reviews/order', { params: { orderId: o.id }, silent: true }); return data.reviewed ? o.id : null }
-      catch { return null }
-    }))
-    reviewedOrderIds.value = new Set(flags.filter(id => id !== null))
   } catch (e) {
     ElMessage.error('售出记录加载失败')
   }
@@ -436,8 +424,7 @@ async function handleSaleAction(order, action) {
   }
   try {
     const { data } = await api.put(`/orders/${order.id}/status`, {
-      status: action.status,
-      userId: user.value.id
+      status: action.status
     })
     if (data.success) {
       ElMessage.success(data.message || '操作成功')
@@ -512,11 +499,6 @@ onMounted(() => {
 
 <template>
   <div class="user-page">
-    <header class="page-head">
-      <h1 class="page-head__title">个人中心</h1>
-      <p class="page-head__sub">管理商品、售出记录、信用分与收货地址</p>
-    </header>
-
     <!-- 未登录也能进个人中心：给一张明确的提示卡，而不是空白或报错 -->
     <div v-if="!user" class="guest-card">
       <img class="guest-logo" src="/images/logo.png" alt="校园二手交易平台">
@@ -532,45 +514,41 @@ onMounted(() => {
 
     <div v-else>
       <!-- 用户信息 -->
-      <div class="user-card">
+      <el-card class="user-card" shadow="never">
         <div class="user-info" @click="toLogin">
           <el-avatar :size="72" class="user-avatar" :src="avatarUrl(user)">
             {{ user.username?.charAt(0) }}
           </el-avatar>
           <h3>
             {{ user.username }}
-            <el-tag v-if="verified" size="small" type="success" class="verify-tag">人工核验通过</el-tag>
+            <el-tag v-if="verified" size="small" type="success" class="verify-tag">✅ 已实名</el-tag>
             <el-tag v-else size="small" type="warning" class="verify-tag">{{ verifyStatusLabel }}</el-tag>
           </h3>
           <p class="stuid">学号：{{ user.stuid }}</p>
-          <p v-if="verified" class="stuid">校园身份：{{ realNameMasked || "已核验" }}（管理员人工审阅校方记录，非教务系统自动认证）</p>
+          <p v-if="verified" class="stuid">实名：{{ realNameMasked }}（已通过学号认证）</p>
         </div>
         <div class="menu-row">
-          <el-button type="primary" plain :disabled="verificationStatus === 'PENDING' || !verifyReady || verifying || withdrawing" @click="openVerifyDialog">
-            {{ verified ? '查看身份核验' : verificationStatus === 'PENDING' ? '核验申请处理中' : '申请身份核验' }}
+          <el-button type="primary" plain @click="openVerifyDialog">
+            {{ verified ? '查看实名认证' : verificationStatus === 'PENDING' ? '撤回身份核验' : '实名认证' }}
           </el-button>
-          <el-button v-if="canWithdraw" type="danger" plain :loading="withdrawing" :disabled="verifying" @click="withdrawVerification">撤回身份核验</el-button>
-          <el-button v-if="!verifyReady" text @click="loadVerifyStatus()">刷新核验状态</el-button>
           <el-button @click="openNameDialog">修改昵称</el-button>
           <el-button @click="openAvatarDialog">更换头像</el-button>
           <el-button @click="openAddrDialog">收货地址管理</el-button>
-          <el-button @click="router.push('/change-password')">修改密码</el-button>
           <el-button type="danger" plain @click="onLogout">退出登录</el-button>
         </div>
-        <p class="verify-note">真实姓名仅用于人工身份审核；可撤回当前核验，历史审核资料按留存政策处理。请不要上传证件照片或无关隐私资料。</p>
-      </div>
+      </el-card>
 
       <!-- 首屏空窗：骨架块高度贴近真实卡片，数据到位后原地替换 -->
       <div v-if="!ready" class="user-skeleton">
-        <div v-for="n in 3" :key="n" class="section-card">
+        <el-card v-for="n in 3" :key="n" class="section-card" shadow="never">
           <el-skeleton :rows="n === 1 ? 2 : 3" animated />
-        </div>
+        </el-card>
       </div>
 
       <template v-else>
 
       <!-- B3 信用分与收到的评价 -->
-      <div class="section-card">
+      <el-card class="section-card" shadow="never">
         <div class="section-header">
           <h3>我的信用</h3>
           <el-tag size="small" :type="credit.creditScore >= 75 ? 'success' : 'info'">
@@ -582,7 +560,7 @@ onMounted(() => {
           <div class="credit-meta">
             <div>平均星级：{{ credit.reviewCount ? credit.avgScore + ' 星' : '暂无评价' }}</div>
             <div>收到评价：{{ credit.reviewCount }} 条</div>
-            <div class="credit-formula">综合有效评价及纠纷记录，以服务器计算为准</div>
+            <div class="credit-formula">根据有效评价、交易对方数量和纠纷记录计算</div>
           </div>
         </div>
         <el-empty v-if="reviews.length === 0" description="还没有收到评价" :image-size="60" />
@@ -596,11 +574,10 @@ onMounted(() => {
           <div class="review-text">{{ r.content || '未填写评价内容' }}</div>
           <div class="review-sub">{{ r.goodsTitle }} · {{ formatTime(r.createdAt) }}</div>
         </div>
-        <PageNav :page="reviewPage" :size="PAGE_SIZE" :count="reviews.length" @change="loadReviews" />
-      </div>
+      </el-card>
 
       <!-- 我的商品 -->
-      <div class="section-card">
+      <el-card class="section-card" shadow="never">
         <div class="section-header">
           <h3>我发布的商品</h3>
           <el-button size="small" type="danger" plain @click="batchOffShelf">批量下架</el-button>
@@ -630,13 +607,12 @@ onMounted(() => {
               @click="relistGoods(item)">重新上架</el-button>
           </div>
         </div>
-        <PageNav :page="goodsPage" :size="PAGE_SIZE" :count="myGoods.length" @change="loadMyGoods" />
-      </div>
+      </el-card>
 
       <!-- 售出记录 -->
-      <div class="section-card">
+      <el-card class="section-card" shadow="never">
         <div class="section-header">
-          <h3>售出记录 · 模拟交易</h3>
+          <h3>售出记录</h3>
         </div>
         <el-empty v-if="sales.length === 0" description="暂无售出记录" :image-size="80" />
         <div v-for="order in sales" :key="order.id" class="sale-row">
@@ -645,7 +621,7 @@ onMounted(() => {
             <div class="sale-tags">
               <el-tag size="small" :type="escrowTag[order.escrowStatus] || 'info'">
                 <img v-if="escrowIcon(order.escrowStatus)" loading="lazy" class="tag-icon" :src="escrowIcon(order.escrowStatus)" alt="">
-                模拟资金：{{ order.escrowDisplay || escrowLabel(order.escrowStatus) }}
+                资金：{{ order.escrowDisplay || order.escrowStatus || '—' }}
               </el-tag>
               <el-tag size="small" :type="statusTag[order.status] || 'info'">
                 <img  loading="lazy" v-if="statusIcon(order.status)" class="tag-icon" :src="statusIcon(order.status)" alt="">
@@ -669,9 +645,7 @@ onMounted(() => {
             </el-button>
           </div>
         </div>
-        <PageNav :page="salesPage" :size="PAGE_SIZE" :count="sales.length" @change="loadSales" />
-      </div>
-      <UserDisputes />
+      </el-card>
     </template>
     </div>
   </div>
@@ -706,7 +680,6 @@ onMounted(() => {
 
   <!-- 地址弹窗 -->
   <el-dialog v-model="addrDialog" title="收货地址管理" width="440px">
-    <el-alert title="地址仅在当前登录会话暂存，退出、刷新或切换账号后清除。" type="info" :closable="false" />
     <div class="addr-list">
       <div v-for="(addr, idx) in addresses" :key="idx" class="addr-item" :class="{ active: selectedAddrId === idx }"
         @click="selectAddr(idx)">
@@ -728,22 +701,22 @@ onMounted(() => {
   </el-dialog>
 
   <!-- B1 学号实名认证 -->
-  <el-dialog v-model="verifyVisible" title="校园身份人工核验" width="420px" destroy-on-close>
+  <el-dialog v-model="verifyVisible" title="学号实名认证" width="420px">
     <div class="verify-body">
-      <p class="verify-tip">提交申请后由管理员核对学校权威材料，通过后才会显示实名标识。</p>
+      <p class="verify-tip">实名后商品会显示「已实名」标识，交易更放心。</p>
       <div class="verify-row">
         <span class="verify-label">学号</span>
         <span class="verify-value">{{ user.stuid }}</span>
       </div>
       <div class="verify-row">
         <span class="verify-label">真实姓名</span>
-        <el-input v-model="verifyForm.realName" placeholder="请输入 2-10 位中文真实姓名" maxlength="10" autocomplete="off" />
+        <el-input v-model="verifyForm.realName" placeholder="请输入 2-10 位中文真实姓名" />
       </div>
-      <p class="verify-note">仅提交姓名与已注册学号供人工核对。当前未自动对接校方认证系统；审核资料按留存政策处理，你可撤回当前核验。</p>
+      <p class="verify-note">说明：提交后需等待管理员人工核验，审核通过后才会显示实名标识。</p>
     </div>
     <template #footer>
       <el-button @click="verifyVisible = false">取消</el-button>
-      <el-button type="primary" :loading="verifying" @click="submitVerify">提交核验申请</el-button>
+      <el-button type="primary" :loading="verifying" @click="submitVerify">提交认证</el-button>
     </template>
   </el-dialog>
 
@@ -783,50 +756,35 @@ onMounted(() => {
 /* 首屏骨架：只在数据回来前出现，占位高度贴近真实卡片 */
 .user-skeleton .section-card :deep(.el-skeleton__item) { border-radius: 6px; }
 /* 未登录提示卡 */
-.guest-card {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 48px 24px;
-  text-align: center;
-}
+.guest-card { background: #fff; border-radius: 12px; padding: 48px 24px; text-align: center; }
 .guest-logo { height: 56px; width: auto; display: block; margin: 0 auto 14px; }
-.guest-title { font-size: 18px; font-weight: 600; color: var(--ink-primary); margin: 0 0 8px; }
-.guest-hint { font-size: 13px; color: var(--ink-secondary); line-height: 1.8; margin: 0 0 22px; }
-
-/* 卡片容器：与首页/订单页同一套（白底 + 发丝边框 + 16px 圆角） */
-.user-card,
-.section-card {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 18px 20px;
-  margin-bottom: 16px;
-}
+.guest-title { font-size: 18px; color: var(--ink-color); margin: 0 0 8px; }
+.guest-hint { font-size: 13px; color: #999; line-height: 1.8; margin: 0 0 22px; }
+.user-card { margin-bottom: 16px; }
 .verify-tag { margin-left: 8px; vertical-align: middle; }
 .verify-body { font-size: 13px; }
-.verify-tip { color: var(--ink-secondary); margin: 0 0 12px; }
+.verify-tip { color: #666; margin: 0 0 12px; }
 .verify-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.verify-label { width: 64px; color: var(--ink-secondary); flex-shrink: 0; }
-.verify-value { color: var(--ink-primary); font-weight: 600; }
-.verify-note { color: var(--ink-muted); font-size: 12px; line-height: 1.6; margin: 4px 0 0; }
+.verify-label { width: 64px; color: #888; flex-shrink: 0; }
+.verify-value { color: var(--ink-color); font-weight: 600; }
+.verify-note { color: #bbb; font-size: 12px; line-height: 1.6; margin: 4px 0 0; }
 
 /* B3 信用分 */
 .credit-row { display: flex; align-items: center; gap: 20px; padding: 6px 0 14px; }
 .credit-score { font-size: 40px; font-weight: bold; color: var(--price-color); line-height: 1; }
-.credit-unit { font-size: 14px; margin-left: 2px; color: var(--ink-muted); }
-.credit-meta { font-size: 13px; color: var(--ink-secondary); line-height: 1.9; }
-.credit-formula { font-size: 11px; color: var(--ink-muted); }
-.review-item { padding: 10px 0; border-top: 1px solid var(--border-hairline); }
+.credit-unit { font-size: 14px; margin-left: 2px; color: #999; }
+.credit-meta { font-size: 13px; color: #666; line-height: 1.9; }
+.credit-formula { font-size: 11px; color: #bbb; }
+.review-item { padding: 10px 0; border-top: 1px solid #f0f0f0; }
 .review-item-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.review-from { font-size: 13px; font-weight: 600; color: var(--ink-primary); }
-.review-text { font-size: 13px; color: var(--ink-secondary); line-height: 1.6; margin: 4px 0; }
-.review-sub { font-size: 11px; color: var(--ink-muted); }
+.review-from { font-size: 13px; font-weight: 600; color: var(--ink-color); }
+.review-text { font-size: 13px; color: #555; line-height: 1.6; margin: 4px 0; }
+.review-sub { font-size: 11px; color: #bbb; }
 .sale-tags { display: flex; align-items: center; gap: 6px; }
 .goods-status-tag { margin-left: 6px; vertical-align: middle; }
 .goods-row-reject { font-size: 12px; color: var(--el-color-danger); margin-top: 4px; }
 .goods-row-actions { display: flex; gap: 6px; flex-shrink: 0; }
-.edit-note { font-size: 12px; color: var(--ink-secondary); margin: 0; line-height: 1.6; }
+.edit-note { font-size: 12px; color: #b8860b; margin: 0; line-height: 1.6; }
 
 /* 头像选盘：4 张内置头像，选中项描边高亮 */
 .avatar-picker { display: flex; gap: 14px; justify-content: center; }
@@ -841,11 +799,11 @@ onMounted(() => {
   cursor: pointer;
   transition: all 0.2s;
 }
-.avatar-option:hover { background: var(--bg-surface); }
-.avatar-option.active { border-color: var(--el-color-primary-dark-2); background: var(--bg-surface); }
+.avatar-option:hover { background: #fffbea; }
+.avatar-option.active { border-color: var(--el-color-primary-dark-2); background: #fffbea; }
 .avatar-option img { width: 56px; height: 56px; border-radius: 50%; display: block; }
-.avatar-name { font-size: 12px; color: var(--ink-secondary); }
-.avatar-note { font-size: 12px; color: var(--ink-muted); text-align: center; margin: 12px 0 0; line-height: 1.6; }
+.avatar-name { font-size: 12px; color: #666; }
+.avatar-note { font-size: 12px; color: #bbb; text-align: center; margin: 12px 0 0; line-height: 1.6; }
 /* 标签 / 按钮里的小图标（与订单页保持一致） */
 .tag-icon {
   width: 15px;
@@ -864,12 +822,11 @@ onMounted(() => {
   margin-right: 4px;
 }
 
-.section-hint { font-size: 12px; color: var(--ink-muted); }
+.section-hint { font-size: 12px; color: #bbb; }
 .user-info { text-align: center; cursor: default; }
-.user-avatar { background: var(--bg-surface); color: var(--ink-primary); font-size: 28px; font-weight: 600; margin-bottom: 8px; }
-.stuid { color: var(--ink-muted); font-size: 13px; margin-top: 4px; }
-.menu-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
-.menu-row .el-button + .el-button { margin-left: 0; }
+.user-avatar { background: #ffd21e; color: #23201a; font-size: 28px; font-weight: 600; margin-bottom: 8px; }
+.stuid { color: #999; font-size: 13px; margin-top: 4px; }
+.menu-row { display: flex; justify-content: center; margin-top: 16px; }
 .section-card { margin-bottom: 16px; }
 .section-header {
   display: flex;
@@ -877,26 +834,26 @@ onMounted(() => {
   align-items: center;
   margin-bottom: 12px;
 }
-.section-header h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink-primary); }
+.section-header h3 { font-size: 16px; }
 .goods-row {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   padding: 12px 0;
-  border-bottom: 1px solid var(--border-hairline);
+  border-bottom: 1px solid #f0f0f0;
 }
 .goods-row:last-child { border-bottom: none; }
 .goods-row-main { flex: 1; }
 .goods-row-title { font-weight: bold; margin-bottom: 4px; }
 .goods-row-price { color: var(--price-color); margin-bottom: 4px; }
-.goods-row-desc { font-size: 13px; color: var(--ink-secondary); }
-.sale-row { padding: 12px 0; border-bottom: 1px solid var(--border-hairline); }
+.goods-row-desc { font-size: 13px; color: #666; }
+.sale-row { padding: 12px 0; border-bottom: 1px solid #f0f0f0; }
 .sale-row:last-child { border-bottom: none; }
 .sale-header { display: flex; justify-content: space-between; margin-bottom: 8px; }
 .sale-buyer { font-weight: bold; }
-.sale-line { font-size: 13px; color: var(--ink-secondary); margin-bottom: 4px; }
+.sale-line { font-size: 13px; color: #333; margin-bottom: 4px; }
 .sale-price { color: var(--price-color); font-weight: bold; margin-bottom: 4px; }
-.sale-time { font-size: 12px; color: var(--ink-muted); }
+.sale-time { font-size: 12px; color: #999; }
 .sale-actions { margin-top: 8px; text-align: right; }
 .addr-list { margin-bottom: 14px; max-height: 240px; overflow-y: auto; }
 .addr-item {
@@ -904,23 +861,20 @@ onMounted(() => {
   justify-content: space-between;
   align-items: center;
   padding: 10px;
-  border: 1px solid var(--border-hairline);
-  border-radius: 12px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
   margin-bottom: 8px;
   cursor: pointer;
   font-size: 14px;
 }
-.addr-item.active { border-color: var(--ink-primary); background: var(--bg-surface); }
-.addr-detail { font-size: 13px; color: var(--ink-secondary); margin-top: 2px; }
-.addr-empty { color: var(--ink-muted); font-size: 13px; padding: 8px 0; }
+.addr-item.active { border-color: #ffd21e; background: #fffbea; }
+.addr-detail { font-size: 13px; color: #666; margin-top: 2px; }
+.addr-empty { color: #999; font-size: 13px; padding: 8px 0; }
 
 /* ============================================================
    移动端适配（≤768px）
    ============================================================ */
 @media (max-width: 768px) {
-  .user-card,
-  .section-card { padding: 14px 16px; }
-
   /* 个人中心头部这一排有 5 个按钮（实名/昵称/头像/地址/退出）。
      桌面靠 justify-content: center 居中，但**没有 wrap**：5 个按钮总宽约 480px，
      在 375px 屏上会向两侧同时溢出 —— 最左边那个被裁掉一半，

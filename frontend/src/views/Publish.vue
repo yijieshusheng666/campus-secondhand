@@ -135,6 +135,10 @@ async function onPublish() {
   // 价格必须显式判空，不能写 !form.price：输入框是 :min="0"（允许填 0 表示赠送），
   // 而 !0 为真，会把「0 元赠送」误判成「没填价格」直接拦下。
   const priceMissing = form.price === null || form.price === undefined || form.price === ''
+  if (form.title.trim().length > 80 || form.description.trim().length > 1000 || form.price > 10000000) {
+    ElMessage.warning('标题最多80字，描述最多1000字，价格不能超过1000万元')
+    return
+  }
   if (!form.title.trim() || priceMissing || !form.description.trim()) {
     ElMessage.warning('请填写完整信息')
     return
@@ -175,7 +179,6 @@ async function onPublish() {
     if (f.raw && IMAGE_TYPES[f.raw.type]) formData.append('images', f.raw, 'image' + i + '.' + IMAGE_TYPES[f.raw.type])
   })
 
-  submitting.value = true
   try {
     const { data } = await api.post('/goods', formData)
     if (data.success) {
@@ -207,16 +210,10 @@ async function onPublish() {
 
 <template>
   <div class="publish-page">
-    <div class="publish-inner">
-      <header class="page-head">
-        <h1 class="page-head__title">发布商品</h1>
-        <p class="page-head__sub">填写商品信息并上传图片</p>
-      </header>
-
-      <div class="publish-card">
-        <el-form label-position="top" @submit.prevent="onPublish">
+    <el-card class="publish-card">
+      <el-form label-position="top" @submit.prevent="onPublish">
         <el-form-item label="商品标题">
-          <el-input v-model="form.title" maxlength="80" placeholder="请输入商品名称" />
+          <el-input v-model="form.title" placeholder="请输入商品名称" />
         </el-form-item>
         <el-form-item label="商品分类">
           <el-select v-model="form.category" placeholder="请选择商品分类" style="width: 100%">
@@ -237,10 +234,10 @@ async function onPublish() {
           <div v-else class="field-tip">填好标题后点「参考价」，我按同类在售商品帮你估个价</div>
         </el-form-item>
         <el-form-item label="商品描述">
-          <el-input v-model="form.description" type="textarea" :rows="4" maxlength="1000" show-word-limit
+          <el-input v-model="form.description" type="textarea" :rows="4"
             placeholder="详细描述商品成色、使用情况等" />
         </el-form-item>
-        <el-form-item label="商品图片（JPEG / PNG / GIF，最多6张，总计9.5MB）">
+        <el-form-item label="商品图片（最多6张）">
           <el-upload
             ref="uploadRef"
             v-model:file-list="fileList"
@@ -263,30 +260,19 @@ async function onPublish() {
         </el-form-item>
         <div class="submit-tip">提交后进入「待审核」，管理员审核通过后会在首页展示</div>
         <el-button type="primary" class="submit-btn" :loading="submitting" @click="onPublish">提交发布</el-button>
-        </el-form>
-      </div>
-    </div>
+      </el-form>
+    </el-card>
   </div>
 </template>
 
 <style scoped>
-.field-tip { font-size: 12px; color: var(--ink-muted); margin-top: 4px; line-height: 1.5; }
+.field-tip { font-size: 12px; color: #bbb; margin-top: 4px; line-height: 1.5; }
 .price-row { display: flex; gap: 10px; width: 100%; align-items: center; }
-.price-hint { font-size: 12px; color: var(--ink-primary); margin-top: 6px; line-height: 1.6; }
-.price-hint.coarse { color: var(--ink-secondary); }
+.price-hint { font-size: 12px; color: #1a5fb4; margin-top: 6px; line-height: 1.6; }
+.price-hint.coarse { color: #b8860b; }
 .ai-upload-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .publish-page { display: flex; justify-content: center; }
-.publish-inner { width: 100%; max-width: 640px; }
-.publish-card {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 22px 24px 24px;
-}
-.submit-tip { font-size: 12px; color: var(--ink-secondary); margin-bottom: 8px; text-align: center; }
+.publish-card { width: 100%; max-width: 640px; }
+.submit-tip { font-size: 12px; color: #b8860b; margin-bottom: 8px; text-align: center; }
 .submit-btn { width: 100%; }
-
-@media (max-width: 768px) {
-  .publish-card { padding: 16px 14px 18px; }
-}
 </style>

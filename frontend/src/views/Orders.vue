@@ -1,21 +1,17 @@
 <script setup>
+import { getPages } from '../utils/pages.js'
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
-import { escrowTag, statusTag, escrowLabel } from '../constants/order'
+import { escrowTag, statusTag } from '../constants/order'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import ReviewDialog from '../components/ReviewDialog.vue'
-import PageNav from '../components/PageNav.vue'
-import UserDisputes from '../components/UserDisputes.vue'
 import { statusIcon, escrowIcon, actionIcon } from '../icons'
 import { formatTime } from '../utils/format'
 
 const router = useRouter()
 const orders = ref([])
-const PAGE_SIZE = 20
-const page = ref(1)
-const disputesPanel = ref(null)
 const loading = ref(false)
 const user = useCurrentUser()
 
@@ -26,12 +22,11 @@ const actionApi = useApiRequest('操作失败，请检查后端服务')
 // statusTag / escrowTag 来自 src/constants/order.js（曾与 User.vue 各抄一份导致配色漂移）
 // formatTime 来自 src/utils/format.js（曾在 5 个页面各写一份，精度各不相同）
 
-async function loadOrders(next = page.value) {
-  page.value = typeof next === 'number' ? next : 1
+async function loadOrders() {
   if (!user.value) return
   loading.value = true
   try {
-    const { data } = await ordersApi.get('/orders', { params: { role: 'buyer', page: page.value, size: PAGE_SIZE } })
+    const { data } = await getPages(ordersApi, '/orders', { params: { role: 'buyer' } })
     orders.value = Array.isArray(data) ? data : []
   } catch (e) {
     // useApiRequest 已统一提示
@@ -82,7 +77,6 @@ async function submitDispute() {
       disputeVisible.value = false
       await loadOrders()
       loadReviewedFlags()
-      disputesPanel.value?.reload()
     } else {
       ElMessage.error(data.message || '提交失败')
     }
@@ -127,22 +121,10 @@ const reviewOrder = ref(null)
 const reviewedOrders = ref(new Set())
 
 async function loadReviewedFlags() {
-  const flags = new Set()
-  for (const order of orders.value) {
-    if (order.status !== '已完成') continue
-    try {
-      // silent：这是「已完成订单逐笔查评价标记」的循环，一笔失败就该当未评价处理；
-      // 不 silent 的话 AI/后端抖动时会一次性弹出十几条错误提示
-      const { data } = await ordersApi.get('/reviews/order', {
-        params: { orderId: order.id },
-        silent: true
-      })
-      if (data.reviewed) flags.add(order.id)
-    } catch (e) {
-      // 查不到就当作未评价，不影响页面
-    }
-  }
-  reviewedOrders.value = flags
+  try {
+    const { data } = await getPages(ordersApi, '/reviews', { silent: true, fields: ['sent'] })
+    reviewedOrders.value = new Set(data.sent.map(review => review.orderId))
+  } catch { /* 评价状态不影响订单操作 */ }
 }
 
 function openReview(order) {
@@ -162,13 +144,9 @@ onMounted(async () => {
   loadReviewedFlags()
 })
 </script>
+
 <template>
   <div class="orders-page">
-    <header class="page-head">
-      <h1 class="page-head__title">我的订单</h1>
-      <p class="page-head__sub">追踪交易进度、评价与售后</p>
-    </header>
-
     <div v-if="!user" class="empty-wrap">
       <el-empty description="请先登录">
         <el-button type="primary" @click="router.push('/login')">去登录</el-button>
@@ -176,31 +154,25 @@ onMounted(async () => {
     </div>
 
     <div v-else v-loading="loading">
-      <el-alert type="info" title="模拟担保交易 · 不发生真实支付、托管、退款或放款" :closable="false" show-icon style="margin-bottom:12px" />
       <el-empty v-if="!loading && orders.length === 0" description="暂无订单" />
-
-      <article v-for="order in orders" :key="order.id" class="order-card">
+      <el-card v-for="order in orders" :key="order.id" class="order-card" shadow="never">
         <div class="order-header">
-          <span class="order-id">订单 #{{ order.id }}<template v-if="order.buyerName"> · {{ order.buyerName }}</template></span>
+          <span class="order-id">订单号：{{ order.id }}</span>
           <div class="order-tags">
             <el-tag size="small" :type="escrowTag[order.escrowStatus] || 'info'">
               <img  loading="lazy" v-if="escrowIcon(order.escrowStatus)" class="tag-icon" :src="escrowIcon(order.escrowStatus)" alt="">
-              模拟资金：{{ order.escrowDisplay || escrowLabel(order.escrowStatus) }}
+              资金：{{ order.escrowDisplay || order.escrowStatus || '—' }}
             </el-tag>
-            <el-tag :type="statusTag[order.status] || 'info'" effect="plain">
-              <img loading="lazy" v-if="statusIcon(order.status)" class="tag-icon" :src="statusIcon(order.status)" alt="">
+            <el-tag :type="statusTag[order.status] || 'info'">
+              <img  loading="lazy" v-if="statusIcon(order.status)" class="tag-icon" :src="statusIcon(order.status)" alt="">
               {{ order.status }}
             </el-tag>
           </div>
         </div>
-
         <div class="order-content">
           <img v-img-fallback loading="lazy" class="order-img" :src="order.goodsImage" alt="商品">
           <div class="order-info">
             <div class="order-title">{{ order.goodsTitle }}</div>
-            <div class="order-address">
-              {{ order.receiver }} {{ order.phone }} · {{ order.address }}
-            </div>
             <div class="order-price">¥{{ order.goodsPrice }}</div>
           </div>
         </div>
@@ -209,26 +181,26 @@ onMounted(async () => {
           <div><strong>地址：</strong>{{ order.address }}</div>
         </div>
         <div class="order-footer">
-          <span class="order-time">下单时间：{{ formatTime(order.createdAt) }}<br v-if="order.status === '待付款'"><span v-if="order.status === '待付款'">30分钟内模拟付款，超时取消</span></span>
+          <span class="order-time">下单时间：{{ formatTime(order.createdAt) }}</span>
           <div class="order-actions">
             <!-- 状态机给什么按钮就渲染什么：非法操作在界面上根本不会出现 -->
-            <el-button v-for="a in myActions(order)" :key="a.status"
+            <el-button v-for="a in myActions(order)" :key="a.status" size="small"
               :type="a.status === '已取消' || a.status === '退款中' ? 'danger' : 'primary'"
               :plain="a.status === '已取消' || a.status === '退款中'"
               @click="handleAction(order, a)">
-              <img  loading="lazy" v-if="actionIcon(a.label)" class="btn-icon" :src="actionIcon(a.label)" alt="">{{ a.status === '待发货' ? '模拟付款' : a.label }}
+              <img  loading="lazy" v-if="actionIcon(a.label)" class="btn-icon" :src="actionIcon(a.label)" alt="">{{ a.label }}
             </el-button>
             <span v-if="order.status === '退款中'" class="order-hint">等待卖家处理退款</span>
-            <span v-if="order.status === '仲裁中'" class="order-hint">平台处理中（模拟资金状态）</span>
+            <span v-if="order.status === '仲裁中'" class="order-hint">平台处理中，货款已冻结</span>
             <template v-if="order.status === '已完成'">
-              <el-tag v-if="reviewedOrders.has(order.id)" type="success" effect="plain">已评价</el-tag>
-              <el-button v-else @click="openReview(order)">去评价</el-button>
+              <el-tag v-if="reviewedOrders.has(order.id)" size="small" type="success">已评价</el-tag>
+              <el-button v-else size="small" type="primary" plain @click="openReview(order)">
+                评价卖家
+              </el-button>
             </template>
           </div>
         </div>
-      </article>
-      <PageNav :page="page" :size="PAGE_SIZE" :count="orders.length" :loading="loading" @change="async p => { await loadOrders(p); loadReviewedFlags() }" />
-      <UserDisputes ref="disputesPanel" />
+      </el-card>
     </div>
 
     <!-- B3 评价卖家（共用组件）：未登录时不渲染，否则 :user-id="user.id" 会在 user 为 null 时抛错 -->
@@ -248,7 +220,7 @@ onMounted(async () => {
         <el-input v-model="disputeForm.detail" type="textarea" :rows="3" maxlength="500" show-word-limit
           placeholder="说明一下具体情况，比如货物与描述不符的地方（选填）" />
         <p class="dispute-note">
-          提交后订单进入「仲裁中」，由管理员依据提交的证据裁定；本项目只有模拟资金状态，不冻结真实货款。
+          提交后订单进入「仲裁中」，货款冻结在平台，由平台管理员裁定。
         </p>
       </div>
       <template #footer>
@@ -260,29 +232,19 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.orders-page { max-width: 900px; margin: 0 auto; }
-.empty-wrap { background: #fff; border-radius: var(--radius-card); padding: 40px; }
-
-.order-card {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 18px 20px 14px;
-  margin-bottom: 16px;
-  transition: box-shadow 200ms ease;
-}
-.order-card:hover { box-shadow: var(--shadow-search); }
-
+.orders-page { max-width: 800px; margin: 0 auto; }
+.empty-wrap { background: #fff; border-radius: 8px; padding: 40px; }
+.order-card { margin-bottom: 16px; }
 .order-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--border-hairline);
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #f0f0f0;
 }
-.order-id { font-size: 13px; color: var(--ink-secondary); }
-.order-tags { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.order-id { font-size: 13px; color: #666; }
+.order-tags { display: flex; align-items: center; gap: 6px; }
 /* 标签 / 按钮里的小图标：统一 15px，靠 baseline 微调对齐文字 */
 .tag-icon {
   width: 15px;
@@ -300,75 +262,29 @@ onMounted(async () => {
   vertical-align: -3px;
   margin-right: 4px;
 }
-.order-hint { font-size: 12px; color: var(--ink-secondary); }
-
-.order-content {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 16px 0;
-}
-.order-img {
-  width: 72px;
-  height: 72px;
-  object-fit: cover;
-  border-radius: 12px;
-  background: var(--bg-surface);
-  flex-shrink: 0;
-}
-.order-info { flex: 1; min-width: 0; }
-.order-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.order-hint { font-size: 12px; color: #999; }
+.order-content { display: flex; gap: 14px; }
+.order-img { width: 80px; height: 80px; object-fit: cover; border-radius: 4px; background: #eee; }
+.order-title { font-weight: bold; margin-bottom: 6px; }
+.order-price { color: var(--price-color); font-size: 16px; font-weight: bold; }
 .order-address {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #f0f0f0;
   font-size: 13px;
-  color: var(--ink-secondary);
-  margin: 4px 0 6px;
-  line-height: 1.7;
+  color: #666;
+  line-height: 1.8;
 }
-.order-price {
-  color: var(--price-color);
-  font-size: 17px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.order-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
 .order-footer {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-hairline);
+  margin-top: 10px;
 }
-.order-time { font-size: 12px; color: var(--ink-muted); }
-
-.dispute-goods { font-weight: 600; margin-bottom: 12px; color: var(--ink-primary); }
+.order-time { font-size: 12px; color: #999; }
+.order-actions { display: flex; align-items: center; gap: 8px; }
+.dispute-goods { font-weight: 600; margin-bottom: 12px; color: var(--ink-color); }
 .dispute-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.dispute-label { color: var(--ink-secondary); font-size: 13px; width: 64px; flex-shrink: 0; }
-.dispute-note { font-size: 12px; color: var(--ink-muted); margin: 8px 0 0; line-height: 1.6; }
-
-/* ============================================================
-   移动端适配（≤768px）
-   ============================================================ */
-@media (max-width: 768px) {
-  .order-card { padding: 14px 14px 12px; margin-bottom: 12px; }
-  .order-header { flex-wrap: wrap; }
-  .order-content { flex-wrap: wrap; gap: 12px; }
-  .order-img { width: 60px; height: 60px; }
-  .order-actions { flex: 1 1 100%; justify-content: flex-start; }
-  .order-actions :deep(.el-button) { margin-left: 0; }
-}
+.dispute-label { color: #888; font-size: 13px; width: 64px; flex-shrink: 0; }
+.dispute-note { font-size: 12px; color: #bbb; margin: 8px 0 0; line-height: 1.6; }
 </style>

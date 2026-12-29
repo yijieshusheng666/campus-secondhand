@@ -14,10 +14,6 @@ import 'element-plus/theme-chalk/el-message.css'
 import 'element-plus/theme-chalk/el-message-box.css'
 import 'element-plus/theme-chalk/el-notification.css'
 
-// 全局设计变量 + Element Plus 主题覆盖。必须排在 element-plus 的样式之后
-// （同权重后者胜），且排在 mobile.css 之前 —— 移动端适配层要压过它。
-import './styles/theme.css'
-
 const app = createApp(App)
 app.config.globalProperties.$message = ElMessage
 app.config.globalProperties.$messageBox = ElMessageBox

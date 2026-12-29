@@ -20,25 +20,21 @@ const tabs = [
 <style scoped>
 .tabs {
   display: inline-flex;
-  background: var(--bg-surface);
-  border-radius: var(--radius-pill);
-  padding: 4px;
+  background: #fff;
+  border: 1px solid #f0f0f0;
+  border-radius: 20px;
+  padding: 3px;
+  margin-bottom: 16px;
 }
 .tab {
-  padding: 7px 18px;
+  padding: 6px 20px;
   font-size: 13px;
-  color: var(--ink-secondary);
-  border-radius: var(--radius-pill);
+  color: #888;
+  border-radius: 16px;
   cursor: pointer;
-  transition: background-color 180ms ease, color 180ms ease, box-shadow 200ms ease;
+  transition: all 0.2s;
   user-select: none;
-  white-space: nowrap;
 }
-.tab:hover { color: var(--ink-primary); }
-.tab.active {
-  background: #ffffff;
-  color: var(--ink-primary);
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-}
+.tab:hover { color: #555; }
+.tab.active { background: #ffd21e; color: #23201a; font-weight: 600; }
 </style>

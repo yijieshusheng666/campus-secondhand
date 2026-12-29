@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
 import { useCurrentUser } from '../composables/useCurrentUser'
+import { getPages } from '../utils/pages.js'
 import SectionTabs from '../components/SectionTabs.vue'
 import { formatTime } from '../utils/format'
 
@@ -25,7 +26,7 @@ async function loadSquare() {
   loading.value = true
   try {
     // 广场展示所有进行中的求购，自己发的也保留（并打标）
-    const { data } = await squareApi.get('/wanted/open')
+    const { data } = await getPages(squareApi, '/wanted/open', { offset: true })
     openList.value = data.data || []
   } catch {
     // useApiRequest 已统一提示过网络/HTTP 错误
@@ -35,6 +36,10 @@ async function loadSquare() {
 }
 
 async function findMatches(wanted) {
+  if (!user.value) {
+    router.push({ path: '/login', query: { redirect: '/wanted/square' } })
+    return
+  }
   loadingMatch.value = wanted.id
   try {
     const { data } = await matchApi.get(`/wanted/${wanted.id}/matches`)
@@ -71,224 +76,122 @@ onMounted(loadSquare)
 
 <template>
   <div class="square-page">
-    <header class="page-head page-head--row">
-      <div>
-        <h1 class="page-head__title">求购广场</h1>
-        <p class="page-head__sub">发出需求，让校内闲置主动找到你</p>
-      </div>
-      <SectionTabs active="square" />
-    </header>
+    <SectionTabs active="square" />
 
-    <div v-loading="loading">
+    <el-card class="section-card" shadow="never" v-loading="loading">
+      <div class="section-header">
+        <h3>求购广场</h3>
+        <span class="section-hint">
+          同学们在找这些宝贝。手上有货，可以用「看看有哪些在售的」自检，或直接去「我要求购」发布自己的需求。
+        </span>
+      </div>
+
       <el-empty v-if="!loading && openList.length === 0" description="还没有人发布求购，去「我要求购」发一条吧" />
 
-      <div class="wanted-grid">
-        <article v-for="w in openList" :key="w.id" class="wanted-card">
-          <div class="wanted-head">
-            <span class="pill">{{ w.category || '不限' }}</span>
-            <span class="wanted-status">求购中</span>
+      <div v-for="w in openList" :key="w.id" class="wanted-item">
+        <div class="wanted-head">
+          <span class="wanted-title">{{ w.title }}</span>
+          <div class="wanted-tags">
+            <el-tag v-if="user && w.userId === user.id" size="small" type="success">我发布的</el-tag>
+            <el-tag size="small" type="warning">{{ w.category || '不限' }}</el-tag>
           </div>
+        </div>
+        <div class="wanted-meta">
+          {{ w.userName }} 求购 · 预算 {{ w.maxPrice ? '¥' + w.maxPrice : '不限' }}
+          · {{ formatTime(w.createdAt, 'minute') }}
+        </div>
+        <div class="wanted-desc" v-if="w.description">{{ w.description }}</div>
+        <div class="wanted-actions">
+          <el-button size="small" plain :loading="loadingMatch === w.id" @click="findMatches(w)">
+            看看有哪些在售的
+          </el-button>
+        </div>
 
-          <h3 class="wanted-title">{{ w.title }}</h3>
-          <p v-if="w.description" class="wanted-desc">{{ w.description }}</p>
-
-          <div class="wanted-budget">
-            预算 <template v-if="w.maxPrice">¥{{ w.maxPrice }}</template><template v-else>不限</template>
-          </div>
-
-          <div class="wanted-foot">
-            <span class="wanted-user">
-              <span class="wanted-avatar">{{ (w.userName || '?').charAt(0) }}</span>
-              {{ w.userName }} · {{ formatTime(w.createdAt, 'minute') }}
-              <el-tag v-if="user && w.userId === user.id" size="small" effect="plain">我发布的</el-tag>
-            </span>
-            <el-button size="small" :loading="loadingMatch === w.id" @click="findMatches(w)">
-              看看有哪些在售的
-            </el-button>
-          </div>
-
-          <!-- 匹配依据：让他自己核对"是不是真的匹配了站上所有商品" -->
-          <div v-if="matches[w.id]" class="match-meta">
-            已比对站上 <b>{{ matchMeta[w.id]?.scanned }}</b> 件商品
-            （语义候选 {{ matchMeta[w.id]?.semanticCount }} 件），
-            其中 <b>{{ matches[w.id].length }}</b> 件可买并入选
-          </div>
-          <div v-if="matches[w.id]" class="goods-grid">
-            <el-empty v-if="matches[w.id].length === 0" description="目前没有匹配且在售的商品" :image-size="60" />
-            <div v-for="g in matches[w.id]" :key="g.id" class="match-card">
-              <img v-img-fallback loading="lazy" :src="g.images?.[0]?.imageUrl" alt="宝贝">
-              <div class="match-body">
-                <div class="match-title">{{ g.title }}</div>
-                <div class="match-price">¥{{ g.price }}</div>
-                <div v-if="matchMeta[w.id]?.reasons?.[g.id]" class="match-reason">
-                  {{ matchMeta[w.id].reasons[g.id] }}
-                </div>
-              </div>
-              <el-button size="small" @click="chatWithSeller(g)">聊一聊</el-button>
+        <!-- 匹配依据：让他自己核对"是不是真的匹配了站上所有商品" -->
+        <div v-if="matches[w.id]" class="match-meta">
+          已比对站上 <b>{{ matchMeta[w.id]?.scanned }}</b> 件商品
+          （语义候选 {{ matchMeta[w.id]?.semanticCount }} 件），
+          其中 <b>{{ matches[w.id].length }}</b> 件可买并入选
+        </div>
+        <div v-if="matches[w.id]" class="goods-grid">
+          <el-empty v-if="matches[w.id].length === 0" description="目前没有匹配且在售的商品" :image-size="60" />
+          <div v-for="g in matches[w.id]" :key="g.id" class="goods-card">
+            <img v-img-fallback loading="lazy" :src="g.images?.[0]?.imageUrl" alt="宝贝">
+            <div class="gc-title">{{ g.title }}</div>
+            <div class="gc-price">¥{{ g.price }}</div>
+            <div v-if="matchMeta[w.id]?.reasons?.[g.id]" class="gc-reason">
+              {{ matchMeta[w.id].reasons[g.id] }}
             </div>
+            <el-button size="small" round @click="chatWithSeller(g)">聊一聊</el-button>
           </div>
-        </article>
+        </div>
       </div>
-    </div>
+    </el-card>
   </div>
 </template>
 
 <style scoped>
-.square-page { max-width: 1100px; margin: 0 auto; }
-
-.page-head--row {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
+.square-page { max-width: 900px; margin: 0 auto; }
+.section-card { margin-bottom: 16px; }
+.section-header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.section-header h3 { margin: 0; font-size: 15px; color: var(--ink-color); }
+.section-hint { font-size: 12px; color: #bbb; }
+.wanted-item {
+  border: 1px solid #f0f0f0;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
 }
-
-.wanted-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
-}
-.wanted-card {
-  display: flex;
-  flex-direction: column;
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 18px 20px 16px;
-  transition: box-shadow 200ms ease, border-color 200ms ease;
-}
-.wanted-card:hover {
-  border-color: var(--ink-primary);
-  box-shadow: var(--shadow-search);
-}
-
-.wanted-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.wanted-status {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--brand-accent);
-}
-.wanted-title {
-  margin: 14px 0 6px;
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.45;
-  color: var(--ink-primary);
-}
-.wanted-desc {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--ink-secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.wanted-budget {
-  margin: 12px 0 14px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--price-color);
-  font-variant-numeric: tabular-nums;
-}
-
-.wanted-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: auto;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-hairline);
-}
-.wanted-user {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--ink-secondary);
-}
-.wanted-avatar {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  font-size: 11px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* ---------- 匹配结果 ---------- */
+.wanted-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.wanted-title { font-weight: 600; color: var(--ink-color); }
+.wanted-tags { display: flex; gap: 6px; }
+.wanted-meta { font-size: 12px; color: #999; margin: 6px 0; }
+.wanted-desc { font-size: 13px; color: #666; line-height: 1.6; margin-bottom: 8px; }
+.wanted-actions { display: flex; gap: 8px; }
 .match-meta {
   margin-top: 12px;
   font-size: 12px;
-  color: var(--ink-secondary);
-  background: var(--bg-surface);
-  border-radius: 10px;
-  padding: 8px 12px;
-  line-height: 1.6;
-}
-.goods-grid { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
-.match-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px;
-  border: 1px solid var(--border-hairline);
-  border-radius: 12px;
-}
-.match-card > img {
-  width: 48px;
-  height: 48px;
+  color: #1a5fb4;
+  background: #e8f3ff;
   border-radius: 8px;
-  object-fit: cover;
-  flex-shrink: 0;
-  background: var(--bg-surface);
+  padding: 6px 10px;
 }
-.match-body { min-width: 0; flex: 1; }
-.match-title {
-  font-size: 13px;
+.goods-grid { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+.goods-card {
+  width: 160px;
+  border: 1px solid #f0f0f0;
+  border-radius: 10px;
+  padding: 8px;
+  text-align: center;
+}
+.goods-card > img { width: 100%; height: 96px; object-fit: cover; border-radius: 6px; margin-bottom: 6px; }
+.gc-title {
+  font-size: 12px;
   font-weight: 600;
-  color: var(--ink-primary);
+  margin-bottom: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.match-price {
-  color: var(--price-color);
-  font-weight: 700;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-}
-.match-reason {
+.gc-price { color: var(--price-color); font-weight: bold; margin-bottom: 4px; }
+.gc-reason {
   font-size: 11px;
-  color: var(--ink-secondary);
-  margin-top: 2px;
+  color: #1a5fb4;
+  background: #f2f7ff;
+  border-radius: 6px;
+  padding: 3px 6px;
+  margin-bottom: 6px;
   line-height: 1.5;
+  text-align: left;
 }
 
 /* ============================================================
-   移动端适配（≤768px）
+   移动端适配（≤768px）：只调卡片与条目行，页面容器本身是弹性的
    ============================================================ */
 @media (max-width: 768px) {
-  .wanted-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .wanted-card { padding: 14px 16px 12px; }
-  .wanted-foot { flex-wrap: wrap; }
-}
-
-@media (max-width: 480px) {
-  .wanted-title { font-size: 15px; }
+  .goods-card { width: calc(50% - 6px); }
+  .goods-card > img { height: auto; aspect-ratio: 4 / 3; }
+  .wanted-head { flex-wrap: wrap; }
+  .wanted-actions { flex-wrap: wrap; }
 }
 </style>

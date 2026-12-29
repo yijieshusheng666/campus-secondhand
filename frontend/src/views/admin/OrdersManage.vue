@@ -1,4 +1,5 @@
 <script setup>
+import { getPages } from '../../utils/pages.js'
 /**
  * 订单管理
  *
@@ -12,38 +13,29 @@
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request, { friendlyError } from '../../api'
-import PageNav from '../../components/PageNav.vue'
-import { escrowLabel } from '../../constants/order'
 import { ORDER_STATUS_ICON, iconUrl } from '../../icons'
 
 const STATUSES = ['待付款', '待发货', '已发货', '已完成', '退款中', '已退款', '已取消', '仲裁中']
 
 const rows = ref([])
 const loading = ref(false)
-const PAGE_SIZE = 30
-const page = ref(1), total = ref(null)
-let sequence = 0
 const kw = ref('')
 const status = ref('')
 const detailVisible = ref(false)
 const detailRow = ref(null)
 
-async function load(next = 1) {
-  const run = ++sequence
-  page.value = typeof next === 'number' ? next : 1
+async function load() {
   loading.value = true
   try {
-    const params = { page: page.value, size: PAGE_SIZE }
+    const params = {}
     if (kw.value.trim()) params.kw = kw.value.trim()
     if (status.value) params.status = status.value
-    const { data } = await request.get('/admin/orders', { params })
-    if (run !== sequence) return
+    const { data } = await getPages(request, '/admin/orders', { params })
     rows.value = data.data || []
-    total.value = Number.isFinite(data.total) ? data.total : null
   } catch (e) {
-    if (run === sequence) rows.value = []
+    rows.value = []
   } finally {
-    if (run === sequence) loading.value = false
+    loading.value = false
   }
 }
 
@@ -107,34 +99,34 @@ onMounted(load)
 <template>
   <div>
     <div class="stat-row">
-      <div class="stat-card">
-        <div class="stat-label">本页订单数</div>
+      <el-card shadow="never" class="stat-card">
         <div class="stat-value">{{ rows.length }}</div>
-        <div class="stat-hint">当前页模拟交易记录</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">本页模拟订单金额</div>
+        <div class="stat-label">订单数</div>
+        <div class="stat-hint">按当前筛选</div>
+      </el-card>
+      <el-card shadow="never" class="stat-card">
         <div class="stat-value">¥{{ amount.toLocaleString() }}</div>
+        <div class="stat-label">订单总额</div>
         <div class="stat-hint">含未支付订单</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">已完成</div>
+      </el-card>
+      <el-card shadow="never" class="stat-card">
         <div class="stat-value">{{ statusCounts['已完成'] || 0 }}</div>
+        <div class="stat-label">已完成</div>
         <div class="stat-hint">退款中 {{ statusCounts['退款中'] || 0 }} 单</div>
-      </div>
+      </el-card>
     </div>
 
-    <div class="panel">
+    <el-card shadow="never">
       <div class="toolbar">
         <el-input v-model="kw" placeholder="搜索商品名 / 买家 / 订单号" clearable style="width: 240px"
                   @keyup.enter="load" @clear="load" />
         <el-select v-model="status" placeholder="全部状态" clearable style="width: 130px" @change="load">
-          <el-option v-for="s in STATUSES" :key="s" :label="s" :value="s" />
+          <el-option v-for="s in STATUSES" :key="s" :label="`${s}（${statusCounts[s] || 0}）`" :value="s" />
         </el-select>
         <el-button @click="load">查询</el-button>
         <el-button text @click="reset">重置</el-button>
         <span class="grow" />
-        <span class="count">{{ total === null ? '本页 ' + rows.length + ' 条' : '筛选后 ' + total + ' 条' }}</span>
+        <span class="count">共 {{ rows.length }} 条</span>
       </div>
 
       <div class="table-wrap">
@@ -162,8 +154,8 @@ onMounted(load)
               <el-tag size="small" :type="statusType(row.status)">{{ row.status }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="模拟资金" width="100">
-            <template #default="{ row }">{{ row.escrowDisplay || escrowLabel(row.escrowStatus) }}</template>
+          <el-table-column label="托管" width="90">
+            <template #default="{ row }">{{ row.escrowStatus || '—' }}</template>
           </el-table-column>
           <el-table-column label="下单时间" width="140">
             <template #default="{ row }">{{ fmt(row.createdAt) }}</template>
@@ -177,8 +169,7 @@ onMounted(load)
           </el-table-column>
         </el-table>
       </div>
-      <PageNav :page="page" :size="PAGE_SIZE" :count="rows.length" :has-next="total === null ? undefined : page * PAGE_SIZE < total" :loading="loading" @change="load" />
-    </div>
+    </el-card>
   </div>
 
     <el-dialog v-model="detailVisible" :title="`订单 #${detailRow?.id ?? ''}`" width="520px">
@@ -188,7 +179,7 @@ onMounted(load)
           <span class="price">¥{{ detailRow.goodsPrice }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="状态">{{ detailRow.status || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="模拟资金状态">{{ detailRow.escrowDisplay || escrowLabel(detailRow.escrowStatus) }}</el-descriptions-item>
+        <el-descriptions-item label="资金托管">{{ detailRow.escrowStatus || '—' }}</el-descriptions-item>
         <el-descriptions-item label="买家">
           {{ detailRow.buyerName || '—' }}（ID {{ detailRow.buyerId }}）
         </el-descriptions-item>
@@ -206,48 +197,16 @@ onMounted(load)
 </template>
 
 <style scoped>
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-  margin-bottom: 16px;
-}
-.stat-card {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 18px 20px;
-}
-.stat-label { font-size: 13px; color: var(--ink-secondary); }
-.stat-value {
-  margin: 8px 0 6px;
-  font-size: 30px;
-  font-weight: 700;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  color: var(--ink-primary);
-  font-variant-numeric: tabular-nums;
-}
-.stat-hint { font-size: 12px; color: var(--ink-muted); }
-.panel {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 18px 20px;
-  margin-bottom: 16px;
-}
+.stat-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.stat-card { flex: 1; min-width: 150px; }
+.stat-value { font-size: 26px; font-weight: 700; color: var(--ink-color); line-height: 1.2; }
+.stat-label { font-size: 13px; margin-top: 4px; color: #666; }
+.stat-hint { font-size: 11px; margin-top: 2px; color: #bbb; }
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .grow { flex: 1; }
-.count { font-size: 12px; color: var(--ink-muted); }
+.count { font-size: 12px; color: #999; }
 .table-wrap { overflow-x: auto; }
 .price { color: var(--price-color); font-weight: 600; font-variant-numeric: tabular-nums; }
 .st-ico { width: 14px; height: 14px; object-fit: contain; margin-right: 5px; vertical-align: -2px; opacity: .8; }
-.mono { font-size: 12px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
-
-@media (max-width: 768px) {
-  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .stat-card { padding: 14px 16px; }
-  .stat-value { font-size: 24px; }
-  .panel { padding: 14px 16px; }
-}
+.mono { font-size: 12px; color: #888; font-variant-numeric: tabular-nums; }
 </style>

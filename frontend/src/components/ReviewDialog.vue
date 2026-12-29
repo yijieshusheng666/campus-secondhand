@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
 
@@ -20,9 +20,6 @@ const reviewApi = useApiRequest('评价失败，请检查后端服务')
 const form = ref({ score: 5, content: '' })
 const submitting = ref(false)
 
-const SCORE_TEXTS = ['很差', '较差', '一般', '满意', '非常满意']
-const scoreText = computed(() => SCORE_TEXTS[form.value.score - 1] || '')
-
 watch(() => props.modelValue, (open) => {
   if (open) form.value = { score: 5, content: '' }
 })
@@ -40,7 +37,6 @@ async function submit() {
   try {
     const { data } = await reviewApi.post('/reviews', {
       orderId: props.order?.id,
-      reviewerId: props.userId,
       score: form.value.score,
       content: form.value.content
     })
@@ -60,93 +56,29 @@ async function submit() {
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" title="评价交易" width="460px"
+  <el-dialog :model-value="modelValue" :title="`评价这位${target}`" width="420px"
     @update:model-value="close">
     <div class="review-body">
-      <div v-if="order" class="review-goods">
-        <img v-if="order.goodsImage" class="review-thumb" :src="order.goodsImage" alt="">
-        <div class="review-goods-main">
-          <div class="review-goods-title">{{ order.goodsTitle }}</div>
-          <div class="review-goods-meta">
-            <template v-if="target === '买家' && order.buyerName">买家：{{ order.buyerName }} · </template>
-            ¥{{ order.goodsPrice }}
-          </div>
-        </div>
+      <div class="review-goods">{{ order?.goodsTitle }}</div>
+      <div class="review-row">
+        <span class="review-label">交易体验</span>
+        <el-rate v-model="form.score" show-text
+          :texts="['很差', '较差', '一般', '满意', '非常满意']" />
       </div>
-
-      <!-- 星级居中，文案单独一行（el-rate 自带的 show-text 是右侧横排） -->
-      <div class="review-score">
-        <el-rate v-model="form.score" size="large" />
-        <div class="review-score-text">{{ scoreText }}</div>
-      </div>
-
-      <el-input v-model="form.content" type="textarea" :rows="4" maxlength="200" show-word-limit
+      <el-input v-model="form.content" type="textarea" :rows="3" maxlength="200" show-word-limit
         :placeholder="target === '卖家' ? '说说成色、沟通和发货速度吧（选填）' : '说说买家是否爽快、沟通是否顺畅（选填）'" />
-
       <p class="review-note">评价会累计到对方的信用分，请如实反馈。</p>
     </div>
-
     <template #footer>
-      <el-button type="primary" class="review-submit" :loading="submitting" @click="submit">提交评价</el-button>
+      <el-button @click="close">取消</el-button>
+      <el-button type="primary" :loading="submitting" @click="submit">提交评价</el-button>
     </template>
   </el-dialog>
 </template>
 
 <style scoped>
-.review-body { display: flex; flex-direction: column; gap: 18px; }
-
-.review-goods {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  border-radius: var(--radius-card);
-  background: var(--bg-surface);
-}
-.review-thumb {
-  width: 48px;
-  height: 48px;
-  border-radius: 10px;
-  object-fit: cover;
-  flex-shrink: 0;
-  background: #ffffff;
-}
-.review-goods-main { min-width: 0; }
-.review-goods-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.review-goods-meta { font-size: 12px; color: var(--ink-secondary); margin-top: 2px; }
-
-.review-score {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-}
-/* 星级放大到截图里的大红星；Element 的默认灰星换成品牌点缀色 */
-.review-score :deep(.el-rate) { height: auto; }
-.review-score :deep(.el-rate__icon) {
-  font-size: 34px;
-  margin-right: 8px;
-}
-.review-score :deep(.el-rate__decimal) { color: var(--price-color); }
-.review-score-text {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--price-color);
-  min-height: 18px;
-}
-
-.review-note { font-size: 12px; color: var(--ink-muted); margin: 0; }
-
-.review-submit {
-  width: 100%;
-  height: 46px;
-  font-size: 15px;
-}
+.review-goods { font-weight: 600; margin-bottom: 12px; color: var(--ink-color); }
+.review-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.review-label { color: #888; font-size: 13px; width: 64px; flex-shrink: 0; }
+.review-note { font-size: 12px; color: #bbb; margin: 8px 0 0; }
 </style>

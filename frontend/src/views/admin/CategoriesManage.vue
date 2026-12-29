@@ -104,7 +104,7 @@ onMounted(load)
 
 <template>
   <div>
-    <div class="panel">
+    <el-card shadow="never">
       <div class="toolbar">
         <el-button type="primary" @click="openCreate">新增分类</el-button>
         <el-button @click="load">刷新</el-button>
@@ -136,7 +136,7 @@ onMounted(load)
           </el-table-column>
         </el-table>
       </div>
-    </div>
+    </el-card>
 
     <el-dialog v-model="dialogVisible" :title="form.id ? '编辑分类' : '新增分类'" width="420px">
       <el-form label-position="top" @submit.prevent="save">
@@ -160,22 +160,11 @@ onMounted(load)
 </template>
 
 <style scoped>
-.panel {
-  background: #ffffff;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-card);
-  padding: 18px 20px;
-  margin-bottom: 16px;
-}
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .grow { flex: 1; }
-.count { font-size: 12px; color: var(--ink-muted); }
+.count { font-size: 12px; color: #999; }
 .table-wrap { overflow-x: auto; }
 .cat-emoji { font-size: 18px; margin-right: 8px; vertical-align: middle; }
-.cat-name { font-size: 13px; color: var(--ink-primary); font-weight: 500; }
-.rename-tip { font-size: 12px; color: var(--ink-secondary); margin: 0; line-height: 1.6; }
-
-@media (max-width: 768px) {
-  .panel { padding: 14px 16px; }
-}
+.cat-name { font-size: 13px; color: var(--ink-color); font-weight: 500; }
+.rename-tip { font-size: 12px; color: #b8860b; margin: 0; line-height: 1.6; }
 </style>
