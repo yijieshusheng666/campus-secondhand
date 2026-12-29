@@ -5,7 +5,7 @@
  */
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import request from '../../api'
+import request, { friendlyError } from '../../api'
 import { loadCategories } from '../../categories'
 
 const rows = ref([])
@@ -27,7 +27,7 @@ async function load() {
 }
 
 function errorMessage(e, fallback) {
-  return e?.response?.data?.message || fallback
+  return friendlyError(e?.response?.status, e?.response?.data, fallback)
 }
 
 function openCreate() {

@@ -4,15 +4,17 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
 import request from '../api'
-import { clearPersonalContext } from '../composables/usePersonalContext'
+import { useAddressBook } from '../composables/useAddressBook'
+import PageNav from '../components/PageNav.vue'
+import UserDisputes from '../components/UserDisputes.vue'
 import ReviewDialog from '../components/ReviewDialog.vue'
 import { statusIcon, escrowIcon, actionIcon } from '../icons'
-import { escrowTag, statusTag } from '../constants/order'
+import { escrowTag, statusTag, escrowLabel } from '../constants/order'
 import { GOODS_STATUS_TAG } from '../constants/goods'
 import { categories as categoryList, loadCategories } from '../categories'
 import { AVATARS, avatarUrl } from '../avatars'
 import { formatTime } from '../utils/format'
-import { currentUser as user, patchUser, setUser } from '../session'
+import { currentUser as user, patchUser, logoutSession } from '../session'
 
 const router = useRouter()
 
@@ -23,6 +25,8 @@ const api = useApiRequest('操作失败，请检查后端服务')
 
 // 我的商品
 const myGoods = ref([])
+const PAGE_SIZE = 20
+const goodsPage = ref(1), salesPage = ref(1), reviewPage = ref(1)
 const selectedIds = ref([])
 
 // 售出记录
@@ -39,12 +43,14 @@ const savingAvatar = ref(false)
 
 // 地址弹窗
 const addrDialog = ref(false)
-const addresses = ref([])
+const addresses = useAddressBook()
 const selectedAddrId = ref(null)
 const addrForm = ref({ receiver: '', phone: '', address: '' })
 
 // B1 学号实名认证
 const verified = ref(false)
+const verificationStatus = ref('UNVERIFIED')
+const verifyStatusLabel = () => ({PENDING:'待人工核验', APPROVED:'人工核验通过', REJECTED:'核验未通过'})[verificationStatus.value] || '未实名'
 const realNameMasked = ref('')
 const verifyVisible = ref(false)
 const verifyForm = ref({ realName: '' })
@@ -56,6 +62,7 @@ async function loadVerifyStatus() {
     // silent：拿不到认证状态不影响页面其他部分，不该为此弹错误提示
     const { data } = await api.get(`/users/${user.value.id}`, { silent: true })
     verified.value = !!data.verified
+    verificationStatus.value = data.verificationStatus || (data.verified ? 'APPROVED' : 'UNVERIFIED')
     realNameMasked.value = data.realNameMasked || ''
   } catch (e) {
     // 拿不到认证状态不影响页面其他部分
@@ -66,14 +73,14 @@ async function loadVerifyStatus() {
 const credit = ref({ creditScore: 60, avgScore: 0, reviewCount: 0, creditLevel: '新用户' })
 const reviews = ref([])
 
-async function loadReviews() {
+async function loadReviews(next = reviewPage.value) {
+  reviewPage.value = typeof next === 'number' ? next : 1
   if (!user.value) return
   try {
     // silent：同上，评价加载失败不影响页面其他部分
-    const { data } = await api.get('/reviews', { params: { userId: user.value.id }, silent: true })
+    const { data } = await api.get('/reviews', { params: { page: reviewPage.value, size: PAGE_SIZE }, silent: true })
     reviews.value = data.data || []
-    // 我发出的评价：用来判断某个已完成订单还能不能评价买家
-    reviewedOrderIds.value = new Set((data.sent || []).map(r => r.orderId))
+    // 评价分页和订单分页独立，已评价标志按当前订单逐项查询。
     if (data.credit) credit.value = data.credit
   } catch (e) {
     // 评价加载失败不影响页面其他部分
@@ -114,10 +121,11 @@ async function submitVerify() {
   try {
     const { data } = await api.post('/user/verify', { id: user.value.id, realName })
     if (data.success) {
-      verified.value = true
+      verified.value = !!data.verified
+      verificationStatus.value = data.verificationStatus || (data.verified ? 'APPROVED' : 'PENDING')
       realNameMasked.value = data.realNameMasked || ''
       verifyVisible.value = false
-      ElMessage.success(data.message || '实名认证通过')
+      ElMessage.success(data.message || '身份核验申请已提交，等待人工审核')
     } else {
       ElMessage.error(data.message || '认证失败')
     }
@@ -136,10 +144,6 @@ function toLogin() {
 }
 
 async function onLogout() {
-  // 退出后必须清空助手那份个人数据快照，否则下一个登录的人提问时，
-  // 会被当成上一个用户的私有数据一起发给 AI 服务。
-  clearPersonalContext()
-
   try {
     await ElMessageBox.confirm('退出后需要重新登录才能发布商品、下单和查看订单。确定退出吗？', '退出登录', {
       type: 'warning',
@@ -149,9 +153,11 @@ async function onLogout() {
   } catch {
     return
   }
-  setUser(null)
-  ElMessage.success('已退出登录')
-  router.push('/login')
+  try {
+    await logoutSession()
+    ElMessage.success('已退出登录')
+    router.replace('/login')
+  } catch { ElMessage.error('退出失败，请检查网络后重试') }
 }
 
 // 修改昵称（保存到数据库）
@@ -211,10 +217,11 @@ async function saveAvatar() {
 }
 
 // 我的商品：包含全部状态（待审核 / 在售 / 已下架 / 已售 / 未通过）
-async function loadMyGoods() {
+async function loadMyGoods(next = goodsPage.value) {
+  goodsPage.value = typeof next === 'number' ? next : 1
   if (!user.value) return
   try {
-    const { data } = await request.get('/goods/mine')
+    const { data } = await request.get('/goods/mine', { params: { page: goodsPage.value, size: PAGE_SIZE } })
     myGoods.value = data
     selectedIds.value = []
   } catch (e) {
@@ -335,13 +342,19 @@ async function batchOffShelf() {
 }
 
 // 售出记录（卖家视角）
-async function loadSales() {
+async function loadSales(next = salesPage.value) {
+  salesPage.value = typeof next === 'number' ? next : 1
   if (!user.value) return
   try {
     // silent：下面 catch 里已有更具体的中文提示
     const { data } = await api.get('/orders',
-      { params: { userId: user.value.id, role: 'seller' }, silent: true })
-    sales.value = data
+      { params: { role: 'seller', page: salesPage.value, size: PAGE_SIZE }, silent: true })
+    sales.value = Array.isArray(data) ? data : []
+    const flags = await Promise.all(sales.value.filter(o => o.status === '已完成').map(async o => {
+      try { const { data } = await api.get('/reviews/order', { params: { orderId: o.id }, silent: true }); return data.reviewed ? o.id : null }
+      catch { return null }
+    }))
+    reviewedOrderIds.value = new Set(flags.filter(id => id !== null))
   } catch (e) {
     ElMessage.error('售出记录加载失败')
   }
@@ -355,8 +368,8 @@ function sellerActions(order) {
 // 按操作名给文案：同一个目标状态可能对应不同动作（标记发货 / 拒绝退款都指向「已发货」）
 const SALE_TIPS = {
   '标记发货': '确认已经发货了吗？',
-  '同意退款': '同意买家的退款申请吗？货款将退回买家，商品重新上架。',
-  '拒绝退款': '拒绝后订单退回「已发货」，买家不服可以申请平台介入。确定拒绝吗？'
+  '同意退款': '同意买家的退款申请吗？仅记录模拟退款状态，符合恢复条件的商品重新上架。',
+  '拒绝退款': '拒绝后订单退回申请退款前的合法状态；买家可根据订单状态申请平台介入。确定拒绝吗？'
 }
 
 async function handleSaleAction(order, action) {
@@ -385,7 +398,6 @@ async function handleSaleAction(order, action) {
 // 收货地址管理（本地存储）
 function openAddrDialog() {
   if (!user.value) return toLogin()
-  addresses.value = JSON.parse(localStorage.getItem('addressList') || '[]')
   selectedAddrId.value = null
   addrForm.value = { receiver: '', phone: '', address: '' }
   addrDialog.value = true
@@ -399,16 +411,16 @@ function selectAddr(idx) {
 
 function saveAddress() {
   const { receiver, phone, address } = addrForm.value
-  if (!receiver.trim() || !phone.trim() || !address.trim()) {
+  if (!receiver.trim() || !/^[+0-9() -]{6,30}$/.test(phone.trim()) || !address.trim() || receiver.length > 100 || address.length > 255) {
     ElMessage.warning('请填写完整')
     return
   }
   if (selectedAddrId.value !== null) {
     addresses.value[selectedAddrId.value] = { receiver: receiver.trim(), phone: phone.trim(), address: address.trim() }
   } else {
+    if (addresses.value.length >= 10) { ElMessage.warning('当前会话最多保存10条地址'); return }
     addresses.value.push({ receiver: receiver.trim(), phone: phone.trim(), address: address.trim() })
   }
-  localStorage.setItem('addressList', JSON.stringify(addresses.value))
   ElMessage.success('保存成功')
 }
 
@@ -419,7 +431,6 @@ async function deleteAddr(idx) {
     return
   }
   addresses.value.splice(idx, 1)
-  localStorage.setItem('addressList', JSON.stringify(addresses.value))
   if (selectedAddrId.value === idx) {
     selectedAddrId.value = null
     addrForm.value = { receiver: '', phone: '', address: '' }
@@ -469,18 +480,19 @@ onMounted(() => {
           <h3>
             {{ user.username }}
             <el-tag v-if="verified" size="small" type="success" class="verify-tag">✅ 已实名</el-tag>
-            <el-tag v-else size="small" type="warning" class="verify-tag">未实名</el-tag>
+            <el-tag v-else size="small" type="warning" class="verify-tag">{{ verifyStatusLabel() }}</el-tag>
           </h3>
           <p class="stuid">学号：{{ user.stuid }}</p>
-          <p v-if="verified" class="stuid">实名：{{ realNameMasked }}（已通过学号认证）</p>
+          <p v-if="verified" class="stuid">实名：{{ realNameMasked }}（管理员依据校方材料人工核验）</p>
         </div>
         <div class="menu-row">
-          <el-button type="primary" plain @click="openVerifyDialog">
-            {{ verified ? '查看实名认证' : '实名认证' }}
+          <el-button type="primary" plain :disabled="verificationStatus === 'PENDING'" @click="openVerifyDialog">
+            {{ verified ? '查看身份核验' : verificationStatus === 'PENDING' ? '核验申请处理中' : '申请身份核验' }}
           </el-button>
           <el-button @click="openNameDialog">修改昵称</el-button>
           <el-button @click="openAvatarDialog">更换头像</el-button>
           <el-button @click="openAddrDialog">收货地址管理</el-button>
+          <el-button @click="router.push('/change-password')">修改密码</el-button>
           <el-button type="danger" plain @click="onLogout">退出登录</el-button>
         </div>
       </el-card>
@@ -507,7 +519,7 @@ onMounted(() => {
           <div class="credit-meta">
             <div>平均星级：{{ credit.reviewCount ? credit.avgScore + ' 星' : '暂无评价' }}</div>
             <div>收到评价：{{ credit.reviewCount }} 条</div>
-            <div class="credit-formula">基准 60 + (平均星级-3)×15 + min(评价数,10)</div>
+            <div class="credit-formula">综合有效评价及纠纷记录，以服务器计算为准</div>
           </div>
         </div>
         <el-empty v-if="reviews.length === 0" description="还没有收到评价" :image-size="60" />
@@ -521,6 +533,7 @@ onMounted(() => {
           <div class="review-text">{{ r.content || '未填写评价内容' }}</div>
           <div class="review-sub">{{ r.goodsTitle }} · {{ formatTime(r.createdAt) }}</div>
         </div>
+        <PageNav :page="reviewPage" :size="PAGE_SIZE" :count="reviews.length" @change="loadReviews" />
       </el-card>
 
       <!-- 我的商品 -->
@@ -554,12 +567,13 @@ onMounted(() => {
               @click="relistGoods(item)">重新上架</el-button>
           </div>
         </div>
+        <PageNav :page="goodsPage" :size="PAGE_SIZE" :count="myGoods.length" @change="loadMyGoods" />
       </el-card>
 
       <!-- 售出记录 -->
       <el-card class="section-card" shadow="never">
         <div class="section-header">
-          <h3>售出记录</h3>
+          <h3>售出记录 · 模拟交易</h3>
         </div>
         <el-empty v-if="sales.length === 0" description="暂无售出记录" :image-size="80" />
         <div v-for="order in sales" :key="order.id" class="sale-row">
@@ -568,7 +582,7 @@ onMounted(() => {
             <div class="sale-tags">
               <el-tag size="small" :type="escrowTag[order.escrowStatus] || 'info'">
                 <img v-if="escrowIcon(order.escrowStatus)" loading="lazy" class="tag-icon" :src="escrowIcon(order.escrowStatus)" alt="">
-                资金：{{ order.escrowStatus || '—' }}
+                模拟资金：{{ order.escrowDisplay || escrowLabel(order.escrowStatus) }}
               </el-tag>
               <el-tag size="small" :type="statusTag[order.status] || 'info'">
                 <img  loading="lazy" v-if="statusIcon(order.status)" class="tag-icon" :src="statusIcon(order.status)" alt="">
@@ -592,7 +606,9 @@ onMounted(() => {
             </el-button>
           </div>
         </div>
+        <PageNav :page="salesPage" :size="PAGE_SIZE" :count="sales.length" @change="loadSales" />
       </el-card>
+      <UserDisputes />
     </template>
     </div>
   </div>
@@ -627,6 +643,7 @@ onMounted(() => {
 
   <!-- 地址弹窗 -->
   <el-dialog v-model="addrDialog" title="收货地址管理" width="440px">
+    <el-alert title="地址仅在当前登录会话暂存，退出、刷新或切换账号后清除。" type="info" :closable="false" />
     <div class="addr-list">
       <div v-for="(addr, idx) in addresses" :key="idx" class="addr-item" :class="{ active: selectedAddrId === idx }"
         @click="selectAddr(idx)">
@@ -648,9 +665,9 @@ onMounted(() => {
   </el-dialog>
 
   <!-- B1 学号实名认证 -->
-  <el-dialog v-model="verifyVisible" title="学号实名认证" width="420px">
+  <el-dialog v-model="verifyVisible" title="校园身份人工核验" width="420px">
     <div class="verify-body">
-      <p class="verify-tip">实名后商品会显示「已实名」标识，交易更放心。</p>
+      <p class="verify-tip">提交申请后由管理员核对学校权威材料，通过后才会显示实名标识。</p>
       <div class="verify-row">
         <span class="verify-label">学号</span>
         <span class="verify-value">{{ user.stuid }}</span>
@@ -659,7 +676,7 @@ onMounted(() => {
         <span class="verify-label">真实姓名</span>
         <el-input v-model="verifyForm.realName" placeholder="请输入 2-10 位中文真实姓名" />
       </div>
-      <p class="verify-note">说明：本项目只做学号格式与唯一性校验，真正的实名核验需对接学校教务系统。</p>
+      <p class="verify-note">说明：当前为人工核验流程，不代表已自动对接学校教务系统。</p>
     </div>
     <template #footer>
       <el-button @click="verifyVisible = false">取消</el-button>

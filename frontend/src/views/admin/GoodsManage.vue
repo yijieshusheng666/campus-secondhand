@@ -7,12 +7,16 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import request from '../../api'
+import request, { friendlyError } from '../../api'
+import PageNav from '../../components/PageNav.vue'
 import { categories as categoryList, loadCategories } from '../../categories'
 import { GOODS_STATUSES, GOODS_STATUS_TAG } from '../../constants/goods'
 
 const goods = ref([])
 const loading = ref(false)
+const PAGE_SIZE = 30
+const page = ref(1), total = ref(null)
+let sequence = 0
 const kw = ref('')
 const cat = ref('')
 const statusFilter = ref('')
@@ -24,27 +28,24 @@ const auditLogs = ref([])
 const STATUSES = GOODS_STATUSES
 const categories = computed(() => categoryList.value.map(c => c.name))
 
-async function load() {
+async function load(next = 1) {
+  const run = ++sequence
+  page.value = typeof next === 'number' ? next : 1
   loading.value = true
   try {
-    const { data } = await request.get('/admin/goods')
+    const { data } = await request.get('/admin/goods', { params: { kw: kw.value.trim(), category: cat.value || undefined, status: statusFilter.value || undefined, page: page.value, size: PAGE_SIZE } })
+    if (run !== sequence) return
     goods.value = data.data || []
+    selected.value = []
+    total.value = Number.isFinite(data.total) ? data.total : null
   } catch (e) {
-    goods.value = []
+    if (run === sequence) goods.value = []
   } finally {
-    loading.value = false
+    if (run === sequence) loading.value = false
   }
 }
 
-const filtered = computed(() => {
-  const k = kw.value.trim().toLowerCase()
-  return goods.value.filter(g => {
-    if (cat.value && g.category !== cat.value) return false
-    if (statusFilter.value && (g.status || '在售') !== statusFilter.value) return false
-    if (k && !(`${g.title} ${g.description || ''}`.toLowerCase().includes(k))) return false
-    return true
-  })
-})
+const filtered = computed(() => goods.value)
 
 const selectedIds = computed({
   get: () => selected.value,
@@ -68,7 +69,7 @@ const someChecked = computed(() =>
 )
 
 function errorMessage(e, fallback) {
-  return e?.response?.data?.message || fallback
+  return friendlyError(e?.response?.status, e?.response?.data, fallback)
 }
 
 async function doAudit(g, approved, reason) {
@@ -178,16 +179,16 @@ onMounted(async () => {
       <div class="toolbar">
         <el-input v-model="kw" placeholder="搜索标题 / 描述" clearable style="width: 220px"
                   @keyup.enter="load" @clear="load" />
-        <el-select v-model="cat" placeholder="全部分类" clearable style="width: 140px">
+        <el-select v-model="cat" placeholder="全部分类" clearable @change="load" style="width: 140px">
           <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
         </el-select>
-        <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 130px">
+        <el-select v-model="statusFilter" placeholder="全部状态" clearable @change="load" style="width: 130px">
           <el-option v-for="s in STATUSES" :key="s" :label="s" :value="s" />
         </el-select>
         <el-button @click="load">查询</el-button>
         <el-button text @click="kw = ''; cat = ''; statusFilter = ''; load()">重置</el-button>
         <span class="grow" />
-        <span class="count">共 {{ filtered.length }} 条</span>
+        <span class="count">{{ total === null ? '本页 ' + filtered.length + ' 条' : '筛选后 ' + total + ' 条' }}</span>
       </div>
 
       <!-- 批量操作条：只在有勾选时出现，避免常驻占空间 -->
@@ -245,6 +246,7 @@ onMounted(async () => {
           </el-table-column>
         </el-table>
       </div>
+      <PageNav :page="page" :size="PAGE_SIZE" :count="filtered.length" :has-next="total === null ? undefined : page * PAGE_SIZE < total" :loading="loading" @change="load" />
     </el-card>
 
     <el-dialog v-model="detailVisible" :title="detailRow?.title || '商品详情'" width="560px">

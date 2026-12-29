@@ -1,10 +1,10 @@
 <script setup>
-import { ref, computed, onMounted, nextTick, watch } from 'vue'
-import request from '../api'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import request, { streamResponse, AI_TIMEOUT } from '../api'
+import { readSse } from '../utils/sse.js'
 import { avatarUrl } from '../avatars'
 import { useCurrentUser } from '../composables/useCurrentUser'
-import { getToken } from '../session'
-import { clearPersonalContext, ensurePersonalContext, getPersonalContext, looksPersonal } from '../composables/usePersonalContext'
+import { looksPersonal } from '../composables/usePersonalContext'
 
 const currentUser = useCurrentUser()
 
@@ -17,16 +17,6 @@ const input = ref('')
 const streaming = ref(false)
 
 const quickAsks = ['怎么退款', '怎么发布闲置', '中区在哪面交', '教材一般多少钱']
-
-// 三层兜底里的最后一层：AI 服务与关键词推荐都不可用时的本地规则
-const fallbackRules = [
-  { keys: ['你好', '您好', 'hi', 'hello', '嗨'], reply: '你好呀！我是校园小助手，想买点什么？可以告诉我商品名称或类别，比如"买台灯"、"想要一本书"。' },
-  { keys: ['怎么买', '如何购买', '购买流程', '下单'], reply: '购买流程很简单：在首页找到心仪的宝贝，点击"我想要"，选择或填写收货地址后确认付款即可。付款后订单会出现在"我的订单"里，等待卖家发货。' },
-  { keys: ['发货', '多久到', '物流', '快递'], reply: '卖家确认发货后，订单状态会变为"已发货"。同校交易一般当面交接或宿舍楼下自取，很快就能收到哦。' },
-  { keys: ['退款', '退货'], reply: '在"我的订单"中，待发货状态的订单可以申请退款，退款后宝贝会自动重新上架。' },
-  { keys: ['发布', '卖东西', '上架', '闲置'], reply: '登录后点击"发布商品"，填写标题、分类、价格和描述，上传宝贝图片即可发布。发布后可在"个人中心"管理自己的宝贝。' },
-  { keys: ['谢谢', '感谢'], reply: '不客气！祝你淘到心仪的好物～' }
-]
 
 // 可中止的流控制器：用户点"停止"时用它断开 fetch
 let streamAbort = null
@@ -176,10 +166,6 @@ function createTypewriter(target) {
       if (ended) {
         // 调用方已声明流结束、且队列见底 → 立刻收尾
         finish()
-      } else {
-        // 队列见底不代表流结束：下一个 delta 可能 200ms 后才到。
-        // 开一个短观察窗再判定收尾，避免「刚说完一句光标就闪一下消失」。
-        settleTimer = setTimeout(finish, 160)
       }
     }
   }
@@ -212,6 +198,12 @@ function createTypewriter(target) {
       if (settleTimer) { clearTimeout(settleTimer); settleTimer = null }
       // 队列空 → 直接收尾；非空 → pump 下一帧吐完后走 ended 分支
       if (!queue && raf === null) finish()
+      else {
+        settleTimer = setTimeout(() => {
+          if (queue) { target.text += queue; queue = '' }
+          finish()
+        }, document.hidden ? 0 : 2500)
+      }
     },
     // 用户点「停止」：已收到的字要留下，剩下的不再吐
     flush() {
@@ -263,9 +255,9 @@ function addMessage(type, text, extra = {}) {
     // 于是模板里骨架屏/跳动点/头像呼吸（条件都是 msg.streaming）永远不成立，
     // 表现就是「发问后只有一个空白气泡，什么动画都没有」。
     streaming: extra.streaming ?? false,
+    personal: extra.personal ?? false,
   }
   messages.value.push(msg)
-  saveHistory()
   scrollToBottom()
   // 关键：必须返回「数组里那个响应式代理」，而不是刚 push 进去的裸对象。
   //
@@ -276,39 +268,23 @@ function addMessage(type, text, extra = {}) {
   return messages.value[messages.value.length - 1]
 }
 
-async function loadAllGoods() {
-  try {
-    const { data } = await request.get('/goods')
-    return data
-  } catch {
-    return []
-  }
-}
-
 // 只取最近几轮真实问答，别把"正在流式输出的半句话"也送进去
 function buildHistory() {
-  return messages.value
-    .filter(m => m.text && !m.streaming)
-    .slice(-6)
-    .map(m => ({ role: m.type === 'ai' ? 'assistant' : 'user', content: m.text }))
-}
-
-// 第二层：关键词推荐（AI 服务不可用时的回退）
-async function askRecommend(text) {
-  const { data } = await request.post('/recommend', { keyword: text })
-  if (!data.success || !data.data || data.data.length === 0) return null
-  const allGoods = await loadAllGoods()
-  const goods = data.data.map(item => allGoods.find(g => g.id === item.id)).filter(Boolean)
-  return goods.length ? goods : null
-}
-
-// 第三层：本地规则
-function askLocalRule(text) {
-  const lower = text.toLowerCase()
-  const rule = fallbackRules.find(r => r.keys.some(k => lower.includes(k)))
-  return rule
-    ? rule.reply
-    : '暂时没有找到相关资料，可以换个说法试试，比如"怎么退款"、"耳机"、"台灯"。'
+  // A private response and its user question are never forwarded as history.
+  // Pair our previous questions with their answers; the current question is sent separately.
+  const history = []
+  const list = messages.value
+  for (let i = 0; i < list.length - 1; i++) {
+    const message = list[i]
+    if (message.type !== 'user' || !message.text) continue
+    const answer = list[i+1]
+    if (!answer || answer.type !== 'ai' || answer.streaming || !answer.text
+      || message.personal || answer.personal
+      || ['unavailable', 'personal_unavailable', 'incomplete', 'stopped'].includes(answer.mode)) continue
+    history.push({ role:'user', content:message.text }, { role:'assistant', content:answer.text })
+    i++
+  }
+  return history.slice(-6)
 }
 
 /**
@@ -324,73 +300,20 @@ function askLocalRule(text) {
  *   done  → mode / answer / hitIds
  *   error → Java 代理在 AI 服务不可用时补发（AiClient.streamChat 的兜底）
  */
-async function askStream(text, target) {
-  // 这条走裸 fetch 而不是 axios 实例，所以要自己带头。
-  // 该端点对匿名访客开放（客服悬浮按钮人人可见），带头是为了登录用户也能被正确识别，
-  // 免得以后把它收紧成需登录时又得回来补一刀。
-  const headers = { 'Content-Type': 'application/json' }
-  const authToken = getToken()
-  if (authToken) headers.Authorization = `Bearer ${authToken}`
-
-  const resp = await fetch('/api/ai/chat/stream', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      question: text,
-      history: buildHistory(),
-      // 个人数据上下文：命中个人问法就先等它就绪，否则直接用缓存里的（可能是空串）。
-      // 非个人问题不触发拉取，避免每条闲聊都打四个接口。
-      personalContext: looksPersonal(text) ? await ensurePersonalContext() : getPersonalContext()
-    }),
-    signal: streamAbort.signal
-  })
-
-  if (!resp.ok || !resp.body) {
-    const err = new Error(`HTTP ${resp.status}`)
-    err.fallbackReason = 'http'
-    throw err
-  }
-
-  const reader = resp.body.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-
-  // SSE 以空行分事件，这里按 \n\n 切块；最后一块可能不完整，留在 buffer 等下次
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-
-    const blocks = buffer.split('\n\n')
-    buffer = blocks.pop() || ''      // 未闭合的尾巴留到下一轮
-
-    for (const block of blocks) {
-      const lines = block.split('\n')
-      const dataLine = lines.find(l => l.startsWith('data:'))
-      if (!dataLine) continue
-      let payload
-      try {
-        payload = JSON.parse(dataLine.slice(5).trim())
-      } catch {
-        continue                       // 半截 JSON，丢弃（下一块会补全）
-      }
-      // SSE 规范把事件类型放在独立的 `event:` 行上。Java 降级时发的是
-      // `event: error` + 一个**不含 event 字段**的 JSON，而 handleEvent
-      // 按 payload.event 分派 —— 不补这一刀，「AI 服务不可用」会被静默丢弃。
-      if (!payload.event) {
-        const eventLine = lines.find(l => l.startsWith('event:'))
-        if (eventLine) payload.event = eventLine.slice(6).trim()
-      }
-      handleEvent(payload, target)
-    }
-  }
+async function askStream(text, target, signal) {
+  const body = await streamResponse('/ai/chat/stream', {
+    question: text,
+    history: buildHistory()
+  }, { signal })
+  return readSse(body, payload => handleEvent(payload, target))
 }
 
 function handleEvent(payload, target) {
   const kind = payload.event
   if (kind === 'meta') {
     // meta 先到：先把"依据来源"渲染出来，不等正文
-    target.sources = payload.sources || []
+    target.personal = target.personal || payload.personal === true
+    target.sources = target.personal ? [] : payload.sources || []
     target.refused = !!payload.refused
     target.confidence = payload.confidence || 0
     target.safetyTip = payload.safetyTip || ''
@@ -402,104 +325,102 @@ function handleEvent(payload, target) {
     // 交给打字机匀速吐出，而不是直接贴上去（见 createTypewriter 的说明）
     if (currentTw) currentTw.push(payload.text || '')
   } else if (kind === 'done') {
+    target.personal = target.personal || payload.personal === true || ['personal','personal_unavailable'].includes(payload.mode)
     target.mode = payload.mode || ''
     // 兜底：万一 delta 全丢了，用 done.answer 补上
     if (!target.text && !(currentTw && currentTw.pending()) && payload.answer) target.text = payload.answer
     // 正文长度在这之后还会变（补齐 / 兜底文案），必须再滚一次
     scrollAfterRender()
   } else if (kind === 'error') {
-    // 先清空已渲染的增量：模型可能已经吐了半截又断流，那些字收不回去，
-    // 只能整段替换（target.text 是 += 追加，不清就会粘在兜底文案后面）。
     if (currentTw) currentTw.clear()
-    // 后端在「模型流到一半中断」时会带一份替代正文（抽取式答案），
-    // 直接用它；整体不可用（Java 侧合成的 error）则没有 text，走原兜底文案。
-    target.text = payload.text || 'AI 服务暂时不可用，我先用关键词帮你找找看。'
-    target.mode = payload.text ? 'extractive' : 'unavailable'
+    target.text = typeof payload.text === 'string' ? payload.text : ''
+    target.sources = []
+    target.mode = payload.mode || (payload.personal ? 'personal_unavailable' : 'unavailable')
   }
 }
 
+let activeRequest = 0
+let mounted = true
 async function sendMessage() {
   const text = input.value.trim()
   if (!text || streaming.value) return
+  if (text.length > 1000) return
   input.value = ''
-  addMessage('user', text)
-
-  // 新问题一律从最新位置开始看：即使用户刚才在翻历史，这里也要无条件跟到底
+  const questionMsg = addMessage('user', text, { personal: looksPersonal(text) })
   scrollToBottom(true)
-
-  // 先占位一条 AI 消息，流式往里填
-  const target = addMessage('ai', '', { streaming: true })
-  streamAbort = new AbortController()
+  const target = addMessage('ai', '', { streaming: true, personal: questionMsg.personal })
+  const controller = new AbortController()
+  const run = ++activeRequest
+  streamAbort = controller
   streaming.value = true
   currentTw = createTypewriter(target)
-
+  let timedOut = false
+  const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AI_TIMEOUT)
   try {
-    await askStream(text, target)
-    aiOnline.value = true
-    // 先通知「流已结束」再等：即使全程零个 delta（AI 挂掉），
-    // endOfStream() 也会直接 resolve done，不会永久卡在这里
-    if (currentTw) currentTw.endOfStream()
-    // 等打字机把队列里剩下的字吐完再熄灯，否则最后半句会凭空消失
-    if (currentTw) await currentTw.done
-    target.streaming = false
-
-    // 流通了但一个字都没拿到（比如 AI 服务挂了只发了 error）→ 走兜底
-    if (target.mode === 'unavailable' || !target.text) {
-      target.text = ''
-      target.sources = []
-      aiOnline.value = false
-      await fallbackLayers(target, text, target.mode === 'unavailable' ? 'unavailable' : 'empty')
-    }
-  } catch (e) {
-    // fetch 本身失败 / 用户主动 abort
-    if (e.name === 'AbortError') {
-      // 用户主动停：把队列里已收到但还没显示的字补上
-      if (currentTw) currentTw.flush()
-      if (!target.text) target.text = '（已停止生成）'
-    } else {
+    const result = await askStream(text, target, controller.signal)
+    if (!mounted || run !== activeRequest) return
+    target.personal = target.personal || !!result.personal
+    questionMsg.personal = target.personal
+    if (!result.complete) {
       if (currentTw) currentTw.clear()
-      target.text = ''
       target.sources = []
-      // 真实原因传下去：网络断了和非 200 是两回事，不该一律说「服务没启动」
+      target.mode = result.personal || looksPersonal(text) ? 'personal_unavailable' : 'incomplete'
+      target.text = target.mode === 'personal_unavailable'
+        ? '暂时无法可靠获取个人数据，请在个人中心或订单页查看。'
+        : '回复未完整返回，请稍后重试。'
       aiOnline.value = false
-      await fallbackLayers(target, text, e.fallbackReason || 'network')
-    }
-    target.streaming = false
-  } finally {
-    if (currentTw) { currentTw.flush(); currentTw = null }
-    streaming.value = false
-    streamAbort = null
-    saveHistory()
-    scrollToBottom()
-  }
-}
-
-// 第 2、3 层兜底：关键词推荐 → 本地规则
-async function fallbackLayers(target, text, reason = 'empty') {
-  // 走到这里只有两种可能：AI 服务不可用，或者流式一个字符都没返回。
-  // 无论哪种，答案都不是「AI 检索增强生成」的产物 —— 标签必须说实话，
-  // 否则用户看到「本地规则」会以为 AI 整个没在工作。
-  try {
-    const recommendGoods = await askRecommend(text)
-    if (recommendGoods) {
-      target.goods = recommendGoods
-      target.text = '我用关键词帮你找到了这些宝贝，点击查看详情～'
-      target.mode = OFFLINE_MODE
-      target.hint = offlineHint(reason)
+      aiReason.value = '回复中断或未完成'
+      // A complete public health check can restore this state; no model request is made.
       return
     }
-  } catch {
-    // AI 搜索也不可用，继续走本地规则
+    if (currentTw) currentTw.endOfStream()
+    if (currentTw) await currentTw.done
+    if (!mounted || run !== activeRequest) return
+    target.text = result.answer || '暂未获得有效回答，请稍后重试。'
+    target.mode = result.mode || 'extractive'
+    if (result.ok && !result.personal) {
+      aiOnline.value = true
+      aiReason.value = ''
+    } else if (target.mode === 'unavailable') {
+      aiOnline.value = false
+      aiReason.value = '服务暂不可用'
+    }
+  } catch (e) {
+    if (!mounted || run !== activeRequest) return
+    if (currentTw) currentTw.clear()
+    target.sources = []
+    if (e.name === 'AbortError' && !timedOut) {
+      target.mode = 'stopped'
+      target.text = target.text ? target.text + '\n（已停止，回答不完整）' : '已停止生成'
+    } else {
+      target.mode = 'unavailable'
+      target.text = e.status === 429 ? '请求过于频繁，请稍后重试。'
+        : e.status === 400 || e.status === 413 || e.status === 422 ? '问题格式或长度不符合要求，请调整后重试。'
+        : e.status === 401 ? '登录已失效，请重新登录。'
+        : e.status === 403 ? '暂时无法执行此请求，请检查账号状态。'
+        : looksPersonal(text) ? '暂时无法可靠处理个人数据，请在个人中心或订单页查看。'
+        : timedOut ? '回答超时，请稍后重试。' : '未能完整返回回答，请稍后重试。'
+      if (!e.status || e.status >= 500) {
+        aiOnline.value = false
+        aiReason.value = timedOut ? '响应超时' : '连接或流式响应异常'
+      }
+    }
+  } finally {
+    clearTimeout(timeout)
+    if (mounted && run === activeRequest) {
+      questionMsg.personal = questionMsg.personal || target.personal
+      if (currentTw) { currentTw.clear(); currentTw = null }
+      target.streaming = false
+      streaming.value = false
+      streamAbort = null
+      scrollToBottom()
+    }
   }
-  target.text = askLocalRule(text)
-  target.mode = OFFLINE_MODE
-  target.hint = offlineHint(reason)
 }
 
 function stopStreaming() {
   if (streamAbort) {
     streamAbort.abort()
-    streaming.value = false
   }
 }
 
@@ -512,150 +433,62 @@ function viewGoods() {
   emit('go-home')
 }
 
-// 聊天记录按用户隔离：原来所有账号共用 'chatHistory' 一个键，同一台电脑换人登录后，
-// 上一位用户问过的订单金额、地址相关问答会直接显示在客服面板里。
-const HISTORY_PREFIX = 'chatHistory'
-
-function historyKey() {
-  const id = currentUser.value?.id
-  return id ? `${HISTORY_PREFIX}:${id}` : `${HISTORY_PREFIX}:anon`
-}
-
-function saveHistory() {
-  const history = messages.value
-    .filter(m => m.text)
-    .map(m => ({
-      type: m.type,
-      text: m.text,
-      mode: m.mode,
-      refused: m.refused,
-      confidence: m.confidence,
-      hint: m.hint,
-      safetyTip: m.safetyTip,
-      goods: m.goods.map(g => g.id),
-      sources: m.sources
-    }))
-  localStorage.setItem(historyKey(), JSON.stringify(history.slice(-50)))
-}
-
-async function loadHistory() {
-  const saved = localStorage.getItem(historyKey())
-  if (!saved) return
-  try {
-    const history = JSON.parse(saved)
-    const allGoods = await loadAllGoods()
-    messages.value = history
-      .filter(m => m.text)
-      .map(m => ({
-        ...m,
-        goods: (m.goods || []).map(id => allGoods.find(g => g.id === id)).filter(Boolean),
-        sources: m.sources || [],
-        streaming: false
-      }))
-  } catch {
-    messages.value = []
-  }
-}
-
+// This panel is keyed by sessionRevision in App; it is destroyed on any account
+// switch. Chats may contain private order data, so they are never persisted locally.
 function clearHistory() {
+  activeRequest++
+  streamAbort?.abort()
+  streamAbort = null
+  currentTw?.clear()
+  currentTw = null
+  streaming.value = false
   messages.value = []
-  localStorage.removeItem(historyKey())
   addMessage('ai', '对话已清空，有什么可以帮你的吗？')
 }
 
-// mode 是后端的生成方式，不是质量分：api=大模型生成 / extractive=资料摘录
-// 离线兜底的标识与文案。
-// 单独一个 mode（而不是复用 unavailable / rule）是有意的：
-//   - 'rule' 是"本地规则库本来就有这条答案"，和 AI 通不通无关；
-//   - 'unavailable' 会被下面的分支覆盖掉，信息就丢了。
-// 混用两者的直接后果：AI 挂掉时界面显示「本地规则」，
-// 用户以为 AI 没在工作，实际只是没连上。
-const OFFLINE_MODE = 'offline'
-/**
- * 按真实原因生成提示文案。
- *
- * 之前这里是写死的一句「AI 助手当前未接入」—— 那是在**猜**。
- * 实际进兜底有四条路径（网络失败 / 非 200 / 流返回空 / 显式 unavailable），
- * 原因不同该提示的内容也不同。现在如实告知，不再一律往「服务没启动」上归。
- */
-function offlineHint(reason) {
-  // 必须带时间戳。这条提示会被写进 localStorage 永久保存 ——
-  // 几小时前 AI 停机时产生的提示，今天再看和刚生成的一模一样，
-  // 用户根本分不清这是"刚才就这样"还是"历史遗留"，白白排查半天。
-  const at = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-  const tail = `（${at} 生成，AI 助手当时未接入）`
-  switch (reason) {
-    case 'http':
-      return '这次请求没拿到正常响应（后端异常或 AI 服务未启动）。回答来自本地兜底规则。' + tail
-    case 'network':
-      return '这次请求没能连上后端。回答来自本地兜底规则，请确认 Spring Boot 与 ai-service 都在运行。' + tail
-    case 'unavailable':
-      return 'AI 服务当时不可用。回答来自本地兜底规则，启动 ai-service 后可以问到更完整的回答。' + tail
-    default:
-      return '这次没有得到 AI 的回答。回答来自本地兜底规则。' + tail
-  }
-}
-
 function modeLabel(mode) {
-  if (mode === OFFLINE_MODE) return '离线兜底'
   if (mode === 'personal') return '基于我的数据'
-  if (mode === 'api') return 'AI 生成'
+  if (mode === 'personal_unavailable') return '个人数据不可用'
+  if (mode === 'api' || mode === 'llm') return 'AI 生成'
   if (mode === 'extractive') return '资料摘录'
   if (mode === 'rule') return '本地规则'
+  if (mode === 'incomplete' || mode === 'unavailable') return '未完成'
+  if (mode === 'stopped') return '已停止'
   return ''
 }
 
-// AI 助手在线状态。管理端能连上不代表聊天能连上（两跳路径不同：
-// ops 走普通 RestTemplate，流式走 streamRestTemplate 且 readTimeout=ZERO）。
-// 所以聊天面板自己探一次，比让人对着历史消息猜靠谱。
-const aiOnline = ref(true)
-// Java 侧捕获到的真实异常（见 AiClient.streamChat 的 reason 字段）。
-// 有了它，「连不上 AI」「AI 返回 500」「响应格式不对」在界面上就是三件不同的事。
+const aiOnline = ref(null)
 const aiReason = ref('')
-
+const aiMode = ref('')
+let healthSequence = 0
 async function probeAi() {
+  const run = ++healthSequence
+  aiOnline.value = null
+  aiReason.value = ''
   try {
-    // 用一句必定被拒答的短问：只验证「Java→AI 的流式这一跳通不通」。
-    // 拒答走抽取式分支、不调大模型，探活几乎零成本。
-    const r = await fetch('/api/ai/chat/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: '个啌品' })
-    })
-    const t = await r.text()
-    const m = t.match(/"reason"\s*:\s*"([^"]*)"/)
-    aiReason.value = m ? m[1] : ''
-    aiOnline.value = !t.includes('event: error')
-  } catch (e) {
-    aiReason.value = e && e.message ? String(e.message) : '网络请求失败'
+    const { data } = await request.get('/ai/health', { timeout: 5000 })
+    if (!mounted || run !== healthSequence) return
+    aiOnline.value = data?.ready === true && data?.available === true
+    aiMode.value = data?.embedding?.mode || ''
+    if (!aiOnline.value) aiReason.value = '服务暂未就绪'
+  } catch {
+    if (!mounted || run !== healthSequence) return
     aiOnline.value = false
+    aiReason.value = '无法连接 AI 服务'
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   probeAi()
-  // 预热个人数据上下文。聊天面板是常驻挂载的，用户从别处切进来时上下文多半还是冷的，
-  // 这里 fire-and-forget 先拉一次；第一条个人问题就能直接命中缓存，不再等网络。
-  // 未登录时 composable 直接返回空串，这里不用判断。
-  ensurePersonalContext().catch(() => {})
-  if (localStorage.getItem(historyKey())) {
-    await loadHistory()
-  } else {
-    addMessage('ai', '你好，我是校园小助手 🎓 想找什么宝贝？也可以问我平台规则，比如"怎么退款"，我会附上依据来源。')
-  }
+  addMessage('ai', '你好，我是校园小助手 🎓 想找什么宝贝？也可以问我平台规则，比如“怎么退款”。')
 })
-
-// 切换账号（登录 / 退出 / 令牌过期被踢）时清空会话并重载：
-// 面板是常驻挂载（v-show）的，内存里的 messages 不会自己复位，
-// 不清就会把上一位用户的提问、以及带着他数据的个人化上下文继续用下去。
-watch(() => currentUser.value?.id, async () => {
-  clearPersonalContext()
+onUnmounted(() => {
+  mounted = false
+  activeRequest++
+  healthSequence++
+  streamAbort?.abort()
+  currentTw?.clear()
   messages.value = []
-  if (localStorage.getItem(historyKey())) {
-    await loadHistory()
-  } else {
-    addMessage('ai', '你好，我是校园小助手 🎓 想找什么宝贝？也可以问我平台规则，比如"怎么退款"，我会附上依据来源。')
-  }
 })
 </script>
 
@@ -666,7 +499,7 @@ watch(() => currentUser.value?.id, async () => {
       <div>
         <div class="bot-name">校园小助手</div>
         <div class="bot-status">
-          在线 · 检索增强问答（RAG）
+          {{ aiOnline === null ? "检测服务状态…" : aiOnline ? (aiMode === "tfidf" ? "可用 · 词项匹配检索" : aiMode === "vector" ? "可用 · 语义检索" : "AI 服务可用") : "服务暂不可用" }}
           <span class="stream-badge">SSE 流式</span>
         </div>
       </div>
@@ -678,8 +511,8 @@ watch(() => currentUser.value?.id, async () => {
 
     <!-- 只在离线时出现的一条极细状态条。历史消息里的离线提示会长期留在
      localStorage，光看那些没法判断「现在还能不能用」，所以给一个实时信号。 -->
-    <div v-if="!aiOnline" class="ai-offline-bar">
-      <span>AI 服务离线，问答走本地兜底</span>
+    <div v-if="aiOnline === false" class="ai-offline-bar">
+      <span>AI 服务未完成响应</span>
       <el-tooltip v-if="aiReason" :content="aiReason" placement="bottom">
         <span class="ai-offline-reason">{{ aiReason }}</span>
       </el-tooltip>
@@ -764,6 +597,7 @@ watch(() => currentUser.value?.id, async () => {
     <div class="chat-input">
       <el-input
         v-model="input"
+        maxlength="1000"
         placeholder="输入你的问题或想要的宝贝…"
         @keyup.enter="sendMessage"
       />

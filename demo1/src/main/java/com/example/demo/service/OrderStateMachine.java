@@ -59,9 +59,9 @@ public final class OrderStateMachine {
         transitions.put(PAID, new java.util.LinkedHashSet<>(List.of(SHIPPED, REFUNDING)));
         transitions.put(SHIPPED, new java.util.LinkedHashSet<>(List.of(FINISHED, REFUNDING, DISPUTED)));
         // 卖家同意退款 -> 已退款；卖家拒绝退款 -> 退回已发货，买家不服可申请平台介入
-        transitions.put(REFUNDING, new java.util.LinkedHashSet<>(List.of(REFUNDED, SHIPPED)));
+        transitions.put(REFUNDING, new java.util.LinkedHashSet<>(List.of(REFUNDED, PAID, SHIPPED, DISPUTED)));
         // 平台裁决只有两种结局：支持买家退款，或驳回诉求、视为交易完成并放款
-        transitions.put(DISPUTED, new java.util.LinkedHashSet<>(List.of(REFUNDED, FINISHED)));
+        transitions.put(DISPUTED, new java.util.LinkedHashSet<>(List.of(REFUNDED, FINISHED, PAID, SHIPPED)));
         // 终态：无后继
         transitions.put(FINISHED, new java.util.LinkedHashSet<>());
         transitions.put(REFUNDED, new java.util.LinkedHashSet<>());
@@ -90,22 +90,30 @@ public final class OrderStateMachine {
         actors.put(key(SHIPPED, DISPUTED), ACTOR_BUYER);
         actors.put(key(REFUNDING, REFUNDED), ACTOR_SELLER);
         actors.put(key(REFUNDING, SHIPPED), ACTOR_SELLER);
+        actors.put(key(REFUNDING, PAID), ACTOR_SELLER);
+        actors.put(key(REFUNDING, DISPUTED), ACTOR_BUYER);
         actors.put(key(DISPUTED, REFUNDED), ACTOR_ADMIN);
         actors.put(key(DISPUTED, FINISHED), ACTOR_ADMIN);
+        actors.put(key(DISPUTED, PAID), ACTOR_ADMIN);
+        actors.put(key(DISPUTED, SHIPPED), ACTOR_ADMIN);
         ACTOR_OF = actors;
 
         Map<String, String> labels = new LinkedHashMap<>();
-        labels.put(key(PENDING_PAY, PAID), "立即付款");
+        labels.put(key(PENDING_PAY, PAID), "模拟付款");
         labels.put(key(PENDING_PAY, CANCELLED), "取消订单");
         labels.put(key(PAID, SHIPPED), "标记发货");
         labels.put(key(PAID, REFUNDING), "申请退款");
         labels.put(key(SHIPPED, FINISHED), "确认收货");
         labels.put(key(SHIPPED, REFUNDING), "申请退款");
         labels.put(key(SHIPPED, DISPUTED), "申请平台介入");
-        labels.put(key(REFUNDING, REFUNDED), "同意退款");
+        labels.put(key(REFUNDING, REFUNDED), "同意模拟退款");
         labels.put(key(REFUNDING, SHIPPED), "拒绝退款");
-        labels.put(key(DISPUTED, REFUNDED), "裁定：支持买家退款");
-        labels.put(key(DISPUTED, FINISHED), "裁定：驳回诉求并放款");
+        labels.put(key(REFUNDING, PAID), "拒绝退款");
+        labels.put(key(REFUNDING, DISPUTED), "申请平台介入");
+        labels.put(key(DISPUTED, REFUNDED), "裁定：支持买家模拟退款");
+        labels.put(key(DISPUTED, FINISHED), "裁定：驳回诉求并模拟放款");
+        labels.put(key(DISPUTED, PAID), "裁定：恢复待发货");
+        labels.put(key(DISPUTED, SHIPPED), "裁定：恢复已发货");
         LABEL_OF = labels;
 
         // 一致性自检：TRANSITIONS 里的每一对流转，都必须同时有「操作方」与「按钮文案」；

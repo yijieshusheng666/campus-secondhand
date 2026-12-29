@@ -22,6 +22,17 @@ public class Order {
     private String phone;
     private String address;
     private String status;
+    private String refundOriginStatus;
+    private String disputeOriginStatus;
+    private int shippingDataVersion;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public int getShippingDataVersion(){return shippingDataVersion;}
+    public void setShippingDataVersion(int value){shippingDataVersion=value;}
+    public String getRefundOriginStatus(){return refundOriginStatus;}
+    public void setRefundOriginStatus(String value){refundOriginStatus=value;}
+    public String getDisputeOriginStatus(){return disputeOriginStatus;}
+    public void setDisputeOriginStatus(String value){disputeOriginStatus=value;}
 
     // B2 担保交易：资金状态（未付款 / 平台托管 / 已放款 / 已退回）与关键时间点
     private String escrowStatus;
@@ -29,6 +40,20 @@ public class Order {
     private LocalDateTime settledAt;
 
     private LocalDateTime createdAt;
+
+    /** Always explicitly label the simulated ledger. No payment provider connected. */
+    public String getPaymentMode() { return "simulation"; }
+    public String getEscrowDisplay() {
+        return switch(getEscrowStatus()) {
+            case OrderStateMachine.ESCROW_HELD -> "模拟托管";
+            case OrderStateMachine.ESCROW_RELEASED -> "模拟放款";
+            case OrderStateMachine.ESCROW_RETURNED -> "模拟退回";
+            default -> "未模拟付款";
+        };
+    }
+    public LocalDateTime getExpiresAt() {
+        return createdAt==null?null:createdAt.plusMinutes(com.example.demo.service.OrderLifecycle.HOLD_MINUTES);
+    }
 
     /** 老数据没有资金状态字段，按订单状态推导，保证展示一致。 */
     public String getEscrowStatus() {
@@ -60,7 +85,12 @@ public class Order {
      * 放在实体上是为了把「状态规则」留在后端一处，避免前端再抄一遍。
      */
     public List<Map<String, String>> getNextActions() {
-        return OrderStateMachine.nextActions(status);
+        List<Map<String,String>> actions=OrderStateMachine.nextActions(status);
+        if(OrderStateMachine.REFUNDING.equals(status))
+            return actions.stream().filter(a->!java.util.Set.of(OrderStateMachine.PAID,OrderStateMachine.SHIPPED).contains(a.get("status"))
+                ||java.util.Objects.equals(refundOriginStatus,a.get("status"))).toList();
+        if(OrderStateMachine.DISPUTED.equals(status)) return List.of(); // only the audited dispute endpoint may decide
+        return actions;
     }
 
     public Long getId() {

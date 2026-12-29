@@ -50,4 +50,23 @@
         FROM goods
         WHERE price IS NOT NULL
     </select>
+    <!-- Signals indicate review priority, not proof of fraud. No shipping details or identity names. -->
+    <select id="repeatedTradingPairs" resultType="map">
+      SELECT LEAST(buyer_id,seller_id) AS userA,GREATEST(buyer_id,seller_id) AS userB,COUNT(*) AS completedCount
+      FROM orders WHERE status='已完成' AND created_at&gt;=DATE_SUB(NOW(),INTERVAL 30 DAY)
+      GROUP BY LEAST(buyer_id,seller_id),GREATEST(buyer_id,seller_id)
+      HAVING COUNT(*)&gt;=3 ORDER BY completedCount DESC LIMIT 100
+    </select>
+    <select id="pendingReservationAbuse" resultType="map">
+      SELECT buyer_id AS userId,COUNT(*) AS cancelledCount FROM orders
+      WHERE status='已取消' AND created_at&gt;=DATE_SUB(NOW(),INTERVAL 1 DAY)
+      GROUP BY buyer_id HAVING COUNT(*)&gt;=5 ORDER BY cancelledCount DESC LIMIT 100
+    </select>
+    <select id="adverseRulingPatterns" resultType="map">
+      SELECT CASE WHEN ruling='支持买家' THEN respondent_id ELSE initiator_id END AS userId, COUNT(*) AS adverseCount
+      FROM disputes WHERE status='已处理' AND ruling IN ('支持买家','驳回买家')
+      AND handled_at&gt;=DATE_SUB(NOW(),INTERVAL 30 DAY)
+      GROUP BY CASE WHEN ruling='支持买家' THEN respondent_id ELSE initiator_id END
+      HAVING COUNT(*)&gt;=2 ORDER BY adverseCount DESC LIMIT 100
+    </select>
 </mapper>

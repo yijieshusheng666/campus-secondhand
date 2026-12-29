@@ -1,0 +1,209 @@
+name: CI / security regression
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root-ci-only-not-production
+          MYSQL_DATABASE: campus_audit_test
+          MYSQL_USER: campus_audit
+          MYSQL_PASSWORD: ci-only-not-production
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      CAMPUS_TEST_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_audit_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_TEST_DB_USER: campus_audit
+      CAMPUS_TEST_DB_PASSWORD: ci-only-not-production
+      CAMPUS_TRADE_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_trade_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_TRADE_DB_USER: campus_audit
+      CAMPUS_TRADE_DB_PASSWORD: ci-only-not-production
+      CAMPUS_LEGACY_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_legacy_ci_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_INVALID_LEGACY_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_legacy_ci_invalid?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_AUTH_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_auth_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_AUTH_DB_USER: campus_audit
+      CAMPUS_AUTH_DB_PASSWORD: ci-only-not-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: demo1/pom.xml
+      - name: Wait for disposable MySQL and create additional test schemas
+        shell: bash
+        env:
+          CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          for i in {1..30}; do
+            if docker exec -e MYSQL_PWD=root-ci-only-not-production "$CONTAINER" mysql -uroot -e 'SELECT 1' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          docker exec -e MYSQL_PWD=root-ci-only-not-production "$CONTAINER" mysql -uroot -e "
+            CREATE DATABASE campus_trade_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+            CREATE DATABASE campus_auth_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+            CREATE DATABASE campus_legacy_ci_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+            CREATE DATABASE campus_legacy_ci_invalid CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+            GRANT ALL PRIVILEGES ON campus_legacy_ci_test.* TO 'campus_audit'@'%';
+            GRANT ALL PRIVILEGES ON campus_legacy_ci_invalid.* TO 'campus_audit'@'%';
+            GRANT ALL PRIVILEGES ON campus_trade_test.* TO 'campus_audit'@'%';
+            GRANT ALL PRIVILEGES ON campus_auth_test.* TO 'campus_audit'@'%';
+          "
+      - name: Compile and run backend tests (including versioned MySQL migrations)
+        working-directory: demo1
+        run: mvn -B clean verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-test-results
+          path: demo1/target/surefire-reports/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-jar
+          path: demo1/target/*.jar
+          if-no-files-found: error
+  ai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EMB_FORCE_TFIDF: "true"
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: ai-service/requirements-prod.txt
+      - run: python -m pip install -r requirements-prod.txt pytest
+      - run: python -m pytest -q --junitxml=pytest-results.xml
+      - run: python -m compileall -q app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ai-test-results
+          path: ai-service/pytest-results.xml
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Browser smoke with explicitly mocked API
+        env:
+          PLAYWRIGHT_BROWSER_CHANNEL: ""
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python tests/browser_smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    needs: [backend, ai, frontend]
+    env:
+      MYSQL_ROOT_PASSWORD: root-ci-only-not-production
+      MYSQL_PASSWORD: ci-demo-only-not-production
+      AUTH_SECRET: ci-disposable-auth-secret-32-plus-bytes
+      OPS_TOKEN: ci-disposable-ai-token-32-plus-bytes
+      ORDER_DATA_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      BOOTSTRAP_ADMIN_STUID: ciadmin
+      BOOTSTRAP_ADMIN_PASSWORD: CiTestOnly2026Strong!
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate both Compose configurations
+        run: |
+          docker compose config -q
+          PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml config -q
+      - name: Build and launch fresh disposable stack with health checks
+        run: docker compose up --build --wait --wait-timeout 300
+      - name: Check public entrypoint, header and no public backend/AI/DB port
+        shell: bash
+        run: |
+          curl -fsS http://127.0.0.1:8091/healthz
+          curl -fsS http://127.0.0.1:8091/api/goods >/dev/null
+          curl -fsS -D - http://127.0.0.1:8091/ -o /dev/null | grep -i 'x-content-type-options: nosniff'
+          for svc_port in 'backend 8080' 'backend 9090' 'ai-service 8000' 'db 3306'; do
+            read -r svc port <<<"$svc_port"
+            if docker compose port "$svc" "$port" 2>/dev/null | grep -q ':[0-9]'; then
+              echo "Unexpected published service: $svc $port" >&2; exit 1
+            fi
+          done
+          docker compose exec -T backend curl -fsS http://127.0.0.1:9090/actuator/health/readiness
+          docker compose exec -T backend curl -fsS http://127.0.0.1:9090/actuator/prometheus >/dev/null
+          docker compose exec -T ai-service python - <<'PY'
+          import urllib.request
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8000/ai/ops/kb/shards")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 401, exc.code
+          else:
+              raise AssertionError("AI ops endpoint accepted unauthenticated request")
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Real Web/API/AI/MySQL smoke on disposable stack
+        env:
+          CAMPUS_SMOKE_ADMIN_STUID: ciadmin
+          CAMPUS_SMOKE_ADMIN_PASSWORD: CiTestOnly2026Strong!
+        run: |
+          python -m pip install requests
+          python scripts/smoke_stack.py --disposable --base-url http://127.0.0.1:8091
+      - name: Smoke TLS reverse proxy with ephemeral CI certificate
+        run: |
+          mkdir -p certs
+          openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -keyout certs/privkey.pem -out certs/fullchain.pem
+          # Restrict test certificate material to its owner and container nginx group.
+          sudo chgrp 101 certs/privkey.pem certs/fullchain.pem
+          chmod 640 certs/privkey.pem certs/fullchain.pem
+          PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml up --build --wait --wait-timeout 300
+          curl -fsS --cacert certs/fullchain.pem https://localhost/healthz
+          curl -fsS --cacert certs/fullchain.pem -D - https://localhost/ -o /dev/null | grep -i 'strict-transport-security:'
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail=100
+      - name: Tear down disposable CI resources
+        if: always()
+        run: PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml down --volumes --remove-orphans

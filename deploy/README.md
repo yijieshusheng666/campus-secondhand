@@ -1,164 +1,71 @@
-# 部署到阿里云 ECS（2 核 2G，与另外三个项目共存）
+# 部署与运维指南
 
-这台机器上已经跑着三个项目，本站是**第四个**。所有决策都是围绕「不把邻居顶 OOM」做的。
+本说明替代早期“多站点共存、公开 HTTP 端口、固定演示账号、复用其他应用凭据”的部署示例。未自动连接或改变任何真实服务器。部署前确认域名、证书、权限、磁盘、备份、容量和真实业务边界；当前订单资金均模拟、身份人工核验，不处理真实支付。
 
-## 一、端口分配（已生效）
+## 1. 本机/隔离演示
 
-| 端口 | 用途 | 监听 | 说明 |
-|---|---|---|---|
-| **8091** | 本站公网入口（Nginx） | 0.0.0.0 | 前端 dist + 反代 /api |
-| 8081 | 本站后端 Spring Boot | 127.0.0.1 | 不对公网暴露 |
-| 8010 | 本站 AI 服务 FastAPI | 127.0.0.1 | 只被 8081 调用 |
-| 80 | 校园综合服务平台 | 0.0.0.0 | 早就在，且 `server_name _` 是 catch-all |
-| 8080 | 在线简历 | 0.0.0.0 | |
-| 8090 | 医疗安全问答 | 0.0.0.0 | |
-| 8000/8001/8002 | 上述项目的内部后端 | 127.0.0.1 | |
-| 3306 / 6379 | MySQL / Redis | 127.0.0.1 | |
+见根目录 README：docker compose up --build --wait，入口 127.0.0.1:8091；只适合回环本地演示。MySQL 8、AI、Java 后端用独立 Docker 网络，不发布端口；命名卷分别保存 DB、公共商品图片、私有纠纷证据、AI 索引/知识库/埋点/模型缓存。MySQL 应用用户不是 root；内部 TLS 加密（默认 sslMode=REQUIRED）。默认 TF-IDF/词法模式，实际语义检索需确认健康状态与模型。
 
-**为什么必须换端口**：80 上那个站 `server_name _` 是 catch-all。用 IP 访问时
-Host 头就是那个 IP，同端口上不可能再挂第二个 `server_name _`。只有不同端口能并存。
-（想共用 80 就得绑域名 —— 而绑域名要走 ICP 备案。）
+## 2. 公网 HTTPS 配置
 
-## 二、上线前必须做的一步：安全组放行 8091
+确保 Docker Engine/Compose v2、域名解析和受信 TLS 证书。证书签发、续签及防火墙是部署管理员的外部责任，不在仓库内保存私钥。
 
-阿里云控制台 → ECS 实例 → 安全组 → 配置规则 → 入方向 → 手动添加：
+- 设置根目录 .env 中全部必需随机秘密、PUBLIC_ORIGIN=https://你的域名（必须精确到协议、域名和非默认端口，不含路径或末尾斜杠），TLS_CERT_DIR 指向证书目录（包含 fullchain.pem / privkey.pem）。
+- 私钥只授予发布容器 nginx 用户组读取权限，禁止全局可读（Linux nginx alpine 的组 ID 通常为 101；先验证镜像内 id nginx）。证书要与所访问域名匹配。CI 自签证书仅用于隔离测试，不适合真实服务。
+- 默认 app 网络内 MySQL 仅提供加密连接；跨主机生产数据库必须按服务器实际证书配置 JDBC sslMode=VERIFY_IDENTITY、CA truststore 和最小权限数据库用户。通过 DATABASE_URL、DATABASE_USERNAME、DATABASE_PASSWORD 覆盖。不得使用明文 MySQL 或 sslMode=PREFERRED/DISABLED。数据库内部卷也应做磁盘加密与离线备份。
+- 运行：
 
-| 项 | 值 |
-|---|---|
-| 协议类型 | 自定义 TCP |
-| 端口范围 | **8091/8091** |
-| 授权对象 | 0.0.0.0/0 |
-| 描述 | secondhand |
+      docker compose -f docker-compose.yml -f docker-compose.tls.yml config -q
+      docker compose -f docker-compose.yml -f docker-compose.tls.yml up --build --wait
 
-不加这条，服务器本机 `curl 127.0.0.1:8091` 是 200，**公网访问会一直超时** ——
-这是最容易误判成"服务没起来"的一步（本机所有服务都正常，就是外面进不来）。
+公网只监听 443；HTTP 8091 仍只绑定回环，无安全 Cookie 登录。后端强制 prod 配置、安全 Cookie、可信 HTTPS Origin、内部 AI token、非空强签名密钥和订单 AES 密钥；前端由 Nginx 提供构建产物，同源转发 Cookie、上传和 SSE 事件，绝不反代 Actuator/AI/DB。设置 CSP、HSTS、X-Frame-Options、nosniff、Referrer/Permissions Policy 等头；上传 URL 由后端授权，代理禁缓存，私有证据不在公开目录。
 
-> 临时替代方案（不想动安全组时）：SSH 隧道
-> `ssh -N -L 8091:127.0.0.1:8091 root@116.62.243.122`，然后浏览器打开
-> `http://127.0.0.1:8091`。注意端口号必须一致：CORS 白名单里写的是
-> `http://127.0.0.1:8091`，换成别的端口（如 18091）会被 403 拦掉。
+## 数据库迁移
 
-## 三、首次部署（本机 → 服务器）
+Flyway 是唯一启动迁移入口。空库自动迁移 V1（历史基线）→ V2（数据一致性预检）→ V3（安全约束、订单/认证等升级）→ V4、V5、V6 及后续版本。生产严禁配置 baseline-on-migrate=true、SQL init 或 clean。迁移失败会阻止启动。迁移记录见 flyway_schema_history。
 
-```bash
-# ---- 1. 本机构建（服务器上不装 Maven，省内存）----
-cd demo1
-# 关键：把本地配置移出去再打包，否则本地库密码会被打进 jar 带到线上
-mv src/main/resources/application.properties /tmp/
-mvn -o -q -DskipTests package
-mv /tmp/application.properties src/main/resources/
-cd ../frontend && npm run build
+**已有数据库（旧 MyBatis/JPA）不得直接升级主库试错。**
 
-# ---- 2. 打包上传（只传产物，不传源码树/依赖）----
-cd ..
-tar -czf /tmp/sh.tar.gz \
-  --exclude='__pycache__' --exclude='*.pyc' \
-  ai-service/app ai-service/data/knowledge \
-  ai-service/requirements.txt ai-service/requirements-prod.txt \
-  frontend/dist deploy demo1/target/demo1-0.0.1-SNAPSHOT.jar
-scp /tmp/sh.tar.gz root@116.62.243.122:/tmp/
+1. 停止写入，将旧库、上传及证据/AI 目录、配置和订单数据密钥备份到受控位置；先做恢复演练与临时库对照，确保 schema 与 V1 相同。旧 JPA 库必须先逐项核对历史 docs/sql/upgrade_to_mybatis.sql，不要盲目执行。
+2. 检查已有非预期的列、索引/表、空值、异常状态、孤儿外键、重复评价/活动订单或纠纷。读 V2__preflight_legacy_integrity.sql 中的明确预检；用对应 SELECT 查询确定异常记录，由授权管理员修复问题，不自动删除历史数据。V3 涉 DDL、旧实名认证资料改为待人工审核、历史资金记录标记为不可验证快照、敏感运输字段加密/迁移处理；已有旧密钥或明文数据按实际迁移流程审核。
+3. **仅**在已确认等价于 V1 的历史库副本、已有备份且无迁移记录时，让管理员显式 baseline，然后 migrate/validate。命令应使用私有环境中的 FLYWAY_URL、FLYWAY_USER、FLYWAY_PASSWORD，勿将密码写入命令行：
 
-# ---- 3. 服务器上展开（只需第一次）----
-ssh root@116.62.243.122
-useradd -r -m -d /home/secondhand -s /bin/bash secondhand
-mkdir -p /opt/secondhand/backend /opt/secondhand/uploads
-tar -xzf /tmp/sh.tar.gz -C /opt/secondhand
-mv /opt/secondhand/demo1/target/*.jar /opt/secondhand/backend/demo1.jar
-rm -rf /opt/secondhand/demo1
+       cd demo1
+       mvn -B -Dflyway.locations=filesystem:src/main/resources/db/migration -Dflyway.baselineVersion=1 flyway:baseline
+       mvn -B -Dflyway.locations=filesystem:src/main/resources/db/migration flyway:migrate flyway:validate
 
-# 配置从模板生成（占位符交给 deploy.sh 填）
-cp /opt/secondhand/deploy/application-prod.template /opt/secondhand/backend/application.properties
-cp /opt/secondhand/deploy/ai-service.env.template    /opt/secondhand/ai-service/.env
+空库不执行 baseline。正式迁移前验证每个版本；失败后不强行 repair/clean，应从备份恢复或由数据库管理员核查执行到哪里（MySQL DDL 非整体事务）。不编辑已发布的迁移 SQL。
 
-# systemd + nginx
-cp /opt/secondhand/deploy/secondhand-*.service /etc/systemd/system/
-cp /opt/secondhand/deploy/nginx-secondhand.conf /etc/nginx/conf.d/secondhand.conf
+历史弱默认账号不能作为恢复管理员的途径。若没有可用可信管理员，由有权的数据库管理员验证归属后离线生成 BCrypt 哈希，在维护窗口更新目标账号密码、标记需首次改密并清理该账号会话记录；不得再次通过默认账号密码登录，不要提升旧账号角色。空库可由显式 bootstrap 配对学号和强密码初始化一次。认证资料一律等待管理员核实，不把曾经自动设置的 verified 当成真实认证。
 
-# Python 依赖（瘦身版，不含 torch）
-cd /opt/secondhand/ai-service
-python3 -m venv .venv
-.venv/bin/pip install -r requirements-prod.txt
+订单收件信息使用 APP_ORDER_DATA_KEY（Base64 32 字节），旧明文由运行时迁移任务处理；终态超过180天的收件信息按策略清理。纠纷证据位于 APP_PRIVATE_EVIDENCE_DIR 独立非公开目录，保留哈希、访问控制和审核链，不自动删除裁决记录。订单密钥须安全持久保管，定期演练密钥与数据库备份恢复；不要仅因为换服务器就重置它。生产应用和 DB 授权按环境划分（首次迁移需要 DDL 权限，后续运行可用独立最小 DML 账号、将迁移独立执行）。
 
-# ---- 4. 一条命令完成建库/填配置/起服务/健康检查 ----
-bash /opt/secondhand/deploy/deploy.sh --reindex
-```
+## 3. 非容器 Linux 服务（可选）
 
-`deploy.sh` 是幂等的，可以反复跑。它做的事：
-建库建账号（密码 `openssl` 生成后落盘，用同一个 shell 变量同时写进 MySQL 和
-properties，**人手不碰密码**）→ 生成 `app.auth.secret` → 从
-`/opt/campus/backend/.env` 复用 GLM 凭据 → 设权限 → 重启两服务 → 等健康检查
-→ `nginx -t` 并 reload → 可选重建索引。
+不推荐与其他项目共用数据库 root 密钥、LLM 凭据或运行数据目录。创建专用系统账号、专用 DB/用户，自行设置访问控制、TLS 证书和监控；准备经过测试的 jar、前端 dist、AI app 与依赖。将生产模板复制为外部配置（权限 600），禁止把本地配置打入 jar：
 
-## 四、日常更新
+- /opt/secondhand/backend/application.properties：从 application-prod.template 复制并设置部署域名、真实 TLS JDBC、强密钥与共享 AI token；
+- /opt/secondhand/ai-service/.env：从 ai-service.env.template 复制并配置相同 token；只使用本项目合法的 API key；
+- 独立可写目录：uploads、private-evidence、AI data，文件仅运行账号访问。知识库种子首次复制一次，之后保留运营目录，不覆盖已编辑内容；
+- 复制两个 systemd unit 到 /etc/systemd/system/，后端只绑定 127.0.0.1:8081、管理端口 9091，AI 只绑定 127.0.0.1:8010、单 worker；
+- nginx-secondhand.conf 为独立 HTTPS 8091 模板，证书路径为 /etc/nginx/tls/fullchain.pem、privkey.pem，复制 nginx/security-headers.conf 到 /etc/nginx/snippets/secondhand-security-headers.conf，先配置实际域名与端口，不与既有站点冲突。
+- 由服务器管理员执行 bash /opt/secondhand/deploy/deploy.sh；该脚本只校验当前配置、准备独立目录、按健康检查顺序重启并重载 Nginx，不会复用其他项目密钥、改其他站点配置、自动修改已有 DB 用户或用猜测的账号重建索引。
 
-```bash
-# 本机：重新构建 → 上传 → 服务器上跑一遍脚本
-scp /tmp/sh.tar.gz root@116.62.243.122:/tmp/
-ssh root@116.62.243.122
-tar -xzf /tmp/sh.tar.gz -C /opt/secondhand      # 直接覆盖，.env / .venv 原样保留
-bash /opt/secondhand/deploy/deploy.sh
-```
+## 4. 健康检查、监控及告警
 
-**不要 `rm -rf /opt/secondhand`**：`.env`、`.db_password`、`.venv` 都不在包里，
-删掉就得重新生成密码、重建虚拟环境。
+容器健康依赖：MySQL 可实际查询 → 后端连接池/迁移/就绪探针；AI /health 表明本地服务就绪并区分 embedding/index 兼容状态。前端 /healthz 验证静态代理入口，API 实际探测 /api/goods；不将单一 200 等同于所有功能正常。
 
-## 五、内存预算（实测）
+    docker compose ps
+    docker compose exec -T backend curl -fsS http://127.0.0.1:9090/actuator/health/readiness
+    docker compose exec -T backend curl -fsS http://127.0.0.1:9090/actuator/prometheus
+    docker compose exec -T ai-service python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health').read().decode())"
+    # Optional monitoring stack; UI only on 127.0.0.1:9091.
+    docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
 
-| 进程 | RSS |
-|---|---|
-| secondhand-api（java，-Xmx320m） | **283 MB** |
-| secondhand-ai（tfidf 模式） | **182 MB** |
-| medsafe / campus / resume | 188 / 101 / 34 MB |
-| mysqld | 146 MB |
-| nginx（master+2 worker） | 12 MB |
+Actuator 只开放 health/prometheus、健康详情隐藏。Prometheus 自带连接池等待、HTTP 5xx 比率、P95、磁盘容量、服务不可达告警规则（见 deploy/monitoring）。告警在 Prometheus UI 可检查；邮件/微信等外部告警通知还需管理员实际配置受信 Alertmanager/接收端，不承诺已发送。容量监控应补充主机 CPU/RAM、DB 备份、AI 模型费用和知识索引；本机资源条件不同，不承诺统一容量。
 
-上线后 `available` 从 991MB 降到 ~350MB，swap 使用从 641MB **降到 37MB**（大部分空闲页被回收）。
-四个项目全部 active。
+检查日志时不要复制凭据、个人地址或数据库完整异常到公开渠道。维护用户/订单/纠纷数据按业务保留期限和合规要求进行脱敏/删除，备份恢复也遵循相同访问边界。
 
-### 为什么 AI 服务跑 tfidf 而不是真向量
+## 5. 发布和回退
 
-`requirements-prod.txt` 故意不含 `sentence-transformers` —— 它会拖来 torch，
-仅 import 就常驻 250-300MB，加上 bge 模型约 400MB。这台机器腾不出。
-
-不装不会报错：`embedding.py` 加载模型失败会**自动降级**成
-jieba + HashingVectorizer 词袋模式（`mode="tfidf"`，阈值 0.20 是实测标定过的）。
-这是项目两级降级设计的另一半，答辩时正好可以讲「为什么降级是设计而不是补丁」。
-
-**生成侧完全不受影响**：LLM 是远程 HTTP 调用，`/health` 显示
-`"llm":{"mode":"api","model":"glm-4.5-flash"}`，客服回答仍是真模型流式生成。
-
-想要回真向量：腾出 ~500MB（比如停掉一个别的项目）→ 换回 `requirements.txt`
-重装 → 下模型到 `ai-service/models/` → `.env` 里 `EMB_FORCE_TFIDF=false` →
-`deploy.sh --reindex` 重建索引（维度 4096 → 512，不重建会直接报维度不匹配）。
-
-## 六、排查手册
-
-| 现象 | 查什么 |
-|---|---|
-| 公网打不开、本机 curl 200 | 安全组没放行 8091 |
-| 页面 403 Invalid CORS request | 访问的 Origin 不在 `app.cors.allowed-origins` 里 |
-| 客服只回一句短话、标签显示「离线兜底」 | 前端没连上 `/api/ai/chat/stream`，看浏览器 Network |
-| AI 回答整段蹦出而不是逐字 | Nginx 缓冲了 SSE，检查 `location /api/ai/chat/stream` 的 `proxy_buffering off` |
-| 搜索/定价不生效但 `/health` 200 | `index.count` 为 0，跑 `deploy.sh --reindex`（索引目录不持久化到 git） |
-| 上传成功但图片 404 | `APP_UPLOAD_DIR` 没生效；它是**环境变量**，写进 properties 无效 |
-| 启动日志说「初始化完成」但库里 0 件商品 | 已有历史 bug（`ensureUser` 用 `count()==0` 判据），已在 `DataInitializer` 修掉 |
-| 服务起不来 | `journalctl -u secondhand-api -n 50 --no-pager` |
-
-```bash
-# 常用
-systemctl status secondhand-api secondhand-ai --no-pager
-journalctl -u secondhand-api -f
-curl -s http://127.0.0.1:8010/health          # 看 index.count 是否等于在售商品数
-mysql -e "USE secondhand; SELECT COUNT(*) FROM goods WHERE status='在售';"
-tail -f /var/log/nginx/secondhand.error.log
-```
-
-## 七、演示账号
-
-| 账号 | 密码 | 身份 |
-|---|---|---|
-| `admin` | `admin123` | 管理员（管理端、纠纷裁定、知识库运营） |
-| `test` | `test123` | 普通用户 / 卖家 |
-
-密码是 `DataInitializer` 里的种子值，落库时已用 BCrypt 哈希。
-**管理员密码务必在答辩前改掉**，这个仓库是公开的。
+CI 构建/回归/容器 smoke 测试通过后，由管理员批准正式升级；不自动连接任何服务器。升级保留 named volumes、.env 和密钥；禁止直接覆盖知识库数据、随意删除 data/卷。新版本失败应按迁移和备份策略恢复，不把已升级数据库直接交给旧版本。

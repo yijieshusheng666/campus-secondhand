@@ -41,12 +41,16 @@ WECHAT_RE = re.compile(r"(?i)\b(?:wx|vx|wechat|微信号?|v信)[\s:：]*([a-zA-Z
 QQ_RE = re.compile(r"(?i)\bqq[\s:：]*([1-9]\d{4,10})")
 
 
-def _scan(text: str, table: dict, level: str) -> list[dict]:
+NEGATIVE_PREFIX = re.compile(r"(?:^|[，。；、！？\s])(?:拒绝|不接受|不提供|不允许|禁止|不进行)\s*$")
+
+
+def _scan(text: str, table: dict, level: str, *, review_negation=False) -> list[dict]:
     hits = []
     for category, words in table.items():
         for word in words:
-            if word in text:
-                hits.append({"type": level, "category": category, "word": word})
+            for found in re.finditer(re.escape(word), text):
+                negated = review_negation and bool(NEGATIVE_PREFIX.search(text[:found.start()]))
+                hits.append({"type": LEVEL_WARN if negated else level, "category": category, "word": word})
     return hits
 
 
@@ -54,18 +58,19 @@ def moderate(title: str = "", description: str = "") -> dict:
     """返回 {level, hits, message}；level 取 ok / warn / block。"""
     text = f"{title} {description}"
 
-    blocks = _scan(text, BLOCK_WORDS, LEVEL_BLOCK)
-    warns = _scan(text, WARN_WORDS, LEVEL_WARN)
+    possible = _scan(title, BLOCK_WORDS, LEVEL_BLOCK) + _scan(description, BLOCK_WORDS, LEVEL_BLOCK, review_negation=True)
+    blocks = [h for h in possible if h["type"] == LEVEL_BLOCK]
+    warns = [h for h in possible if h["type"] == LEVEL_WARN] + _scan(text, WARN_WORDS, LEVEL_WARN)
 
     # 正则命中单独加一条，避免把整串号码写进词表
     if PHONE_RE.search(text):
         warns.append({"type": LEVEL_WARN, "category": "联系方式", "word": "疑似手机号"})
     wechat = WECHAT_RE.search(text)
     if wechat:
-        warns.append({"type": LEVEL_WARN, "category": "站外导流", "word": f"疑似微信号 {wechat.group(1)}"})
+        warns.append({"type": LEVEL_WARN, "category": "站外导流", "word": "疑似微信号"})
     qq = QQ_RE.search(text)
     if qq:
-        warns.append({"type": LEVEL_WARN, "category": "站外导流", "word": f"疑似 QQ 号 {qq.group(1)}"})
+        warns.append({"type": LEVEL_WARN, "category": "站外导流", "word": "疑似 QQ 号"})
 
     # 去重（同词可能命中多个类目）
     seen = set()
@@ -84,7 +89,7 @@ def moderate(title: str = "", description: str = "") -> dict:
     elif warns:
         level = LEVEL_WARN
         words = "、".join(sorted({h["word"] for h in warns}))
-        message = f"描述里可能包含站外联系方式或导流信息（{words}）。校内交易建议全程用站内消息沟通，避免被骗"
+        message = f"描述可能包含需要核验的交易风险或联系方式（{words}），请人工确认。校内交易建议全程在站内沟通。"
     else:
         level = LEVEL_OK
         message = "内容检查通过"

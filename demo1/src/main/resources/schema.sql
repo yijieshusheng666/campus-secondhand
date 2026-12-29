@@ -1,5 +1,6 @@
+-- Historical V1 baseline only. Do not use this file as an upgrade script; Flyway db/migration is authoritative.
 -- 校园二手交易平台数据库结构（MyBatis 版）
--- 启动时由 Spring SQL Init 自动执行；全部使用 CREATE TABLE IF NOT EXISTS，不会清空已有数据。
+-- 仅供历史结构参考，当前使用 Flyway 进行版本迁移。
 -- 共 10 张业务表：users / goods / goods_images / categories / orders / messages /
 --                reviews / disputes / wanted / goods_audit_logs
 

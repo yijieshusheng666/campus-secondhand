@@ -16,3 +16,21 @@ frontend/dist/
 # 环境变量
 .env
 *.env.local
+.git
+.idea
+.workbuddy
+.runlogs
+demo1/src/main/resources/application.properties
+demo1/src/main/resources/application-local.properties
+demo1/config/
+demo1/private-evidence/
+certs/
+**/.env
+**/.venv/
+**/*.pem
+**/*.key
+
+# AI operator-managed live state is never copied into image
+ai-service/data/knowledge/catalog-v1.json
+ai-service/data/knowledge/.writer.lock
+ai-service/data/knowledge/.kb-*

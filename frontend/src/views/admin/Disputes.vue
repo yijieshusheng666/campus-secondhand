@@ -5,6 +5,8 @@ import { useApiRequest } from '../../composables/useApiRequest'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 import { ruleIcon } from '../../icons'
 import { formatTime } from '../../utils/format'
+import PageNav from '../../components/PageNav.vue'
+import DisputeEvidence from '../../components/DisputeEvidence.vue'
 
 const user = useCurrentUser()
 
@@ -17,13 +19,15 @@ const handled = ref([])
 const loading = ref(false)
 const rulingNote = ref({})     // { [disputeId]: 裁定说明 }
 const submitting = ref(0)
+const page = ref(1), PAGE_SIZE = 20
 
-async function loadDisputes() {
+async function loadDisputes(next = page.value) {
+  page.value = typeof next === 'number' ? next : 1
   if (!user.value) return
   loading.value = true
   try {
     const { data } = await disputeApi.get('/disputes/pending', {
-      params: { handlerId: user.value.id }
+      params: { page: page.value, size: PAGE_SIZE }
     })
     if (!data.success) {
       ElMessage.error(data.message || '无权查看')
@@ -40,12 +44,13 @@ async function loadDisputes() {
 
 // 裁定：支持买家（退款）或驳回诉求（放款给卖家）
 async function rule(dispute, ruling) {
-  const label = ruling === '支持买家' ? '支持买家·退款' : '驳回诉求·放款'
+  if (!rulingNote.value[dispute.id]?.trim()) { ElMessage.warning('请填写裁定依据和说明'); return }
+  const label = ruling === '支持买家' ? '支持买家·模拟退款' : '驳回诉求·模拟结算'
   try {
     await ElMessageBox.confirm(
       ruling === '支持买家'
-        ? '裁定后货款将退回买家，商品重新上架。确定吗？'
-        : '裁定后视为交易完成，货款放给卖家。确定吗？',
+        ? '裁定后记录模拟退款状态，符合恢复条件的商品重新上架。确定吗？'
+        : '裁定后仅记录模拟交易完成，不进行真实放款。确定吗？',
       label, { type: 'warning' })
   } catch {
     return
@@ -53,7 +58,6 @@ async function rule(dispute, ruling) {
   submitting.value = dispute.id
   try {
     const { data } = await ruleApi.post(`/disputes/${dispute.id}/rule`, {
-      handlerId: user.value.id,
       ruling,
       note: rulingNote.value[dispute.id] || ''
     })
@@ -71,6 +75,20 @@ async function rule(dispute, ruling) {
   }
 }
 
+async function respondAppeal(row) {
+  let content
+  try {
+    const { value } = await ElMessageBox.prompt('填写人工复核的结论、核验依据和处理说明（不自动修改原状态）。', '回应申诉', {
+      inputType: 'textarea', inputValidator: v => (!!v?.trim() && v.trim().length <= 500) || '请填写1–500字复核意见'
+    })
+    content = value.trim()
+  } catch { return }
+  try {
+    const { data } = await ruleApi.post('/disputes/' + row.id + '/appeal-response', { content })
+    if (data.success) { ElMessage.success('复核意见已追加'); await loadDisputes() }
+    else ElMessage.error('复核意见保存失败')
+  } catch { /* API handles error */ }
+}
 onMounted(loadDisputes)
 </script>
 <template>
@@ -93,16 +111,17 @@ onMounted(loadDisputes)
         </div>
         <div class="dispute-detail">{{ d.detail || '（申请人未填写补充说明）' }}</div>
         <div class="dispute-time">申请时间：{{ formatTime(d.createdAt) }}</div>
+        <DisputeEvidence :dispute="d" />
         <el-input v-model="rulingNote[d.id]" class="ruling-input" maxlength="200" show-word-limit
-          placeholder="裁定说明（选填，会记录在处理结果里）" />
+          placeholder="裁定依据及说明（必填，双方证据已提交或72小时期限届满才能裁定）" />
         <div class="dispute-actions">
-          <el-button type="danger" :loading="submitting === d.id"
+          <el-button type="danger" :loading="submitting === d.id" :disabled="!d.canRule"
             @click="rule(d, '支持买家')">
-            <img  loading="lazy" v-if="ruleIcon('支持买家')" class="btn-icon" :src="ruleIcon('支持买家')" alt="">支持买家 · 退款
+            <img  loading="lazy" v-if="ruleIcon('支持买家')" class="btn-icon" :src="ruleIcon('支持买家')" alt="">支持买家 · 模拟退款
           </el-button>
-          <el-button type="primary" :loading="submitting === d.id"
+          <el-button type="primary" :loading="submitting === d.id" :disabled="!d.canRule"
             @click="rule(d, '驳回买家')">
-            <img  loading="lazy" v-if="ruleIcon('驳回买家')" class="btn-icon" :src="ruleIcon('驳回买家')" alt="">驳回诉求 · 放款给卖家
+            <img  loading="lazy" v-if="ruleIcon('驳回买家')" class="btn-icon" :src="ruleIcon('驳回买家')" alt="">驳回诉求 · 模拟结算
           </el-button>
         </div>
       </div>
@@ -124,11 +143,14 @@ onMounted(loadDisputes)
           订单号 {{ d.orderId }} ｜ {{ d.initiatorName }} vs {{ d.respondentName }}
         </div>
         <div class="dispute-detail" v-if="d.rulingNote">裁定说明：{{ d.rulingNote }}</div>
+        <DisputeEvidence :dispute="d" />
+        <el-button v-if="d.canRespondAppeal" size="small" @click="respondAppeal(d)">追加人工复核意见</el-button>
         <div class="dispute-time">
           裁定时间：{{ formatTime(d.handledAt) }} ｜ 处理人：{{ d.handlerName || '平台' }}
         </div>
       </div>
     </el-card>
+    <PageNav :page="page" :size="PAGE_SIZE" :count="Math.max(pending.length, handled.length)" :loading="loading" @change="loadDisputes" />
 </template>
 
 <style scoped>

@@ -10,8 +10,12 @@
 import base64
 import json
 import logging
+import binascii
+import io
+import warnings
+from PIL import Image
 
-import httpx
+from app.provider_http import post_json
 
 from app.config import settings
 
@@ -40,6 +44,17 @@ def recognize(image_base64: str, mime: str = "image/jpeg") -> dict:
     if not available():
         raise VisionUnavailable("未配置 VISION_BASE_URL / VISION_API_KEY / VISION_MODEL")
 
+    if not validate_image(image_base64, mime):
+        raise VisionUnavailable("Invalid image")
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(image_base64, validate=True))) as original:
+            original.thumbnail((1600, 1600))
+            safe = io.BytesIO()
+            original.convert("RGB").save(safe, format="JPEG", quality=90)
+            image_base64 = base64.b64encode(safe.getvalue()).decode("ascii")
+            mime = "image/jpeg"
+    except Exception as exc:
+        raise VisionUnavailable("Invalid image") from exc
     payload = {
         "model": settings.vision_model,
         "messages": [
@@ -56,20 +71,14 @@ def recognize(image_base64: str, mime: str = "image/jpeg") -> dict:
         ],
         "temperature": 0.2,
     }
-    headers = {"Authorization": f"Bearer {settings.vision_api_key}"}
-
+    payload["max_tokens"] = min(settings.llm_max_tokens, 800)
     try:
-        resp = httpx.post(
-            f"{settings.vision_base_url}/chat/completions",
-            json=payload,
-            headers=headers,
-            timeout=settings.llm_timeout,
-        )
-        resp.raise_for_status()
-        content = resp.json()["choices"][0]["message"]["content"]
+        data = post_json(f"{settings.vision_base_url}/chat/completions",
+                         payload, settings.vision_api_key, settings.llm_timeout)
+        content = data["choices"][0]["message"]["content"]
     except Exception as exc:
-        logger.warning("图片识别调用失败：%s", exc)
-        raise VisionUnavailable(str(exc)) from exc
+        logger.warning("图片识别调用失败：%s", type(exc).__name__)
+        raise VisionUnavailable("Vision request failed") from exc
 
     return _parse(content)
 
@@ -87,18 +96,42 @@ def _parse(content: str) -> dict:
             data = json.loads(text[start:end + 1])
             category = str(data.get("category", "")).strip()
             return {
-                "title": str(data.get("title", "")).strip(),
+                "title": str(data.get("title", "")).strip()[:80],
                 "category": category if category in CATEGORIES else "",
-                "condition": str(data.get("condition", "")).strip(),
-                "description": str(data.get("description", "")).strip(),
+                "condition": str(data.get("condition", "")).strip()[:80],
+                "description": str(data.get("description", "")).strip()[:500],
             }
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, AttributeError, TypeError):
             pass
     return {"title": "", "category": "", "condition": "", "description": ""}
 
 
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+ALLOWED_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP", "image/gif": "GIF"}
+
+
 def raw_size(image_base64: str) -> int:
     try:
-        return len(base64.b64decode(image_base64))
-    except Exception:
+        if len(image_base64) > ((MAX_IMAGE_BYTES + 2) // 3) * 4:
+            return 0
+        return len(base64.b64decode(image_base64, validate=True))
+    except (ValueError, binascii.Error):
         return 0
+
+
+def validate_image(image_base64: str, mime: str) -> bool:
+    if mime not in ALLOWED_FORMATS or not 0 < raw_size(image_base64) <= MAX_IMAGE_BYTES:
+        return False
+    try:
+        raw = base64.b64decode(image_base64, validate=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(raw)) as image:
+                if image.format != ALLOWED_FORMATS[mime] or image.width * image.height > 16_000_000:
+                    return False
+                image.verify()
+            with Image.open(io.BytesIO(raw)) as probe:
+                probe.load()
+        return True
+    except Exception:
+        return False

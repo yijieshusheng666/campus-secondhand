@@ -1,21 +1,23 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { sessionReady, refreshSession } from './session.js'
+import { routeRedirect } from './utils/sessionPolicy.js'
 
+const privateRoute = { requiresAuth: true }
 const routes = [
   { path: '/', component: () => import('./views/Home.vue') },
   { path: '/login', component: () => import('./views/Login.vue') },
-  { path: '/messages', component: () => import('./views/Messages.vue') },
-  { path: '/publish', component: () => import('./views/Publish.vue') },
-  { path: '/wanted', component: () => import('./views/Wanted.vue') },
+  { path: '/change-password', component: () => import('./views/ChangePassword.vue'), meta: privateRoute },
+  { path: '/messages', component: () => import('./views/Messages.vue'), meta: privateRoute },
+  { path: '/publish', component: () => import('./views/Publish.vue'), meta: privateRoute },
+  { path: '/wanted', component: () => import('./views/Wanted.vue'), meta: privateRoute },
   { path: '/wanted/square', component: () => import('./views/WantedSquare.vue') },
-  { path: '/orders', component: () => import('./views/Orders.vue') },
-  { path: '/user', component: () => import('./views/User.vue') },
-
-  // 管理端：外壳 + 子路由。每个模块都能被直接链接（/admin/goods、/admin/kb），
-  // 运营可以把某一屏直接甩给同事，答辩时也能精准跳转。
-  // 权限守卫放在 AdminLayout 里，只控制「不渲染」，不是安全边界。
+  { path: '/orders', component: () => import('./views/Orders.vue'), meta: privateRoute },
+  { path: '/user', component: () => import('./views/User.vue'), meta: privateRoute },
+  { path: '/forbidden', component: () => import('./views/NotFound.vue'), props: { forbidden: true } },
   {
     path: '/admin',
     component: () => import('./views/admin/AdminLayout.vue'),
+    meta: { requiresAuth: true, adminOnly: true },
     children: [
       { path: '', redirect: '/admin/overview' },
       { path: 'overview', component: () => import('./views/admin/Overview.vue') },
@@ -26,12 +28,17 @@ const routes = [
       { path: 'disputes', component: () => import('./views/admin/Disputes.vue') },
       { path: 'kb', component: () => import('./views/admin/KbConsole.vue') }
     ]
-  }
+  },
+  { path: '/:pathMatch(.*)*', component: () => import('./views/NotFound.vue') }
 ]
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes
-})
+const router = createRouter({ history: createWebHistory(), routes })
 
+export function protectedRedirect(route, user) {
+  return routeRedirect({ ...route.meta, path: route.path, fullPath: route.fullPath }, user)
+}
+router.beforeEach(async to => {
+  const user = to.meta.adminOnly ? await refreshSession({ force: true }) : await sessionReady()
+  return protectedRedirect(to, user) || true
+})
 export default router

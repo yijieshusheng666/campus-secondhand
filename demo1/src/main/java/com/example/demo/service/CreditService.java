@@ -2,73 +2,40 @@ package com.example.demo.service;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-
 import com.example.demo.mapper.ReviewMapper;
+import com.example.demo.mapper.DisputeMapper;
 
-/**
- * 信用分（B3）。不单独存表，按收到的评价实时聚合，避免与评价数据不一致。
- *
- * 公式：信用分 = 60（基准）+ (平均星级 - 3) × 15 + min(评价数, 10)，钳制在 0-100。
- * 含义：3 星是"不赚不亏"的中性线；满分 5 星且评价足够多时到 100；收到差评会明显掉分。
- * 没有任何评价时返回基准分 60，即"新用户基准分"。
- */
+/** Credit uses verified unique counterparties, shrinkage towards a neutral prior and adverse rulings. */
 @Service
 public class CreditService {
-
-    public static final int BASE_SCORE = 60;
-    private static final int STAR_WEIGHT = 15;
-    private static final int MAX_VOLUME_BONUS = 10;
-
-    @Autowired
-    private ReviewMapper reviewMapper;
-
-    public int scoreOf(Long userId) {
-        if (userId == null) {
-            return BASE_SCORE;
-        }
-        long count = reviewMapper.countByRevieweeId(userId);
-        if (count == 0) {
-            return BASE_SCORE;
-        }
-        Double avg = reviewMapper.avgScoreByRevieweeId(userId);
-        double average = avg == null ? 3.0 : avg;
-
-        double raw = BASE_SCORE + (average - 3) * STAR_WEIGHT + Math.min(count, MAX_VOLUME_BONUS);
-        return (int) Math.max(0, Math.min(100, Math.round(raw)));
+    public static final int BASE_SCORE=60;
+    private final ReviewMapper reviews;
+    private final DisputeMapper disputes;
+    public CreditService(ReviewMapper reviews,DisputeMapper disputes){this.reviews=reviews;this.disputes=disputes;}
+    private Number num(Map<String,Object> values,String key) {
+        Object v=values==null?null:values.get(key);
+        return v instanceof Number n?n:0;
     }
-
-    /** 供接口返回：分数 + 平均星级 + 评价条数 + 等级文案。 */
-    public Map<String, Object> summaryOf(Long userId) {
-        long count = reviewMapper.countByRevieweeId(userId);
-        Double avg = count == 0 ? null : reviewMapper.avgScoreByRevieweeId(userId);
-        double average = avg == null ? 0 : Math.round(avg * 10) / 10.0;
-        int score = scoreOf(userId);
-
-        Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("creditScore", score);
-        summary.put("avgScore", average);
-        summary.put("reviewCount", count);
-        summary.put("creditLevel", levelOf(score, count));
-        return summary;
-    }
-
-    /** 等级文案：答辩时比裸数字好解释。 */
-    private String levelOf(int score, long count) {
-        if (count == 0) {
-            return "新用户";
-        }
-        if (score >= 90) {
-            return "信用优秀";
-        }
-        if (score >= 75) {
-            return "信用良好";
-        }
-        if (score >= 60) {
-            return "信用一般";
-        }
-        return "信用偏低";
+    public int scoreOf(Long userId){return ((Number)summaryOf(userId).get("creditScore")).intValue();}
+    public Map<String,Object> summaryOf(Long userId) {
+        Map<String,Object> result=new LinkedHashMap<>();
+        long count=userId==null?0:reviews.countByRevieweeId(userId);
+        Double avg=count==0?null:reviews.avgScoreByRevieweeId(userId);
+        Map<String,Object> trust=userId==null?Map.of():reviews.trustedSummary(userId);
+        long peers=num(trust,"peer_count").longValue();
+        double peerAverage=peers==0?3:num(trust,"peer_avg").doubleValue();
+        long negative=userId==null?0:disputes.countAdverseRulings(userId);
+        // Five neutral prior votes reduce score manipulation by new/repeated counterparties.
+        double posterior=(15+peerAverage*peers)/(5+peers);
+        double score=BASE_SCORE+(posterior-3)*15+Math.min(peers,10)-Math.min(30,negative*8);
+        int bounded=(int)Math.max(0,Math.min(100,Math.round(score)));
+        result.put("creditScore",bounded);
+        result.put("avgScore",avg==null?0:Math.round(avg*10)/10.0);
+        result.put("reviewCount",count);
+        result.put("trustedCounterparties",peers);
+        result.put("adverseRulings",negative);
+        result.put("creditLevel",peers==0&&negative==0?"新用户":bounded>=90?"信用优秀":bounded>=75?"信用良好":bounded>=60?"信用一般":"信用偏低");
+        return result;
     }
 }

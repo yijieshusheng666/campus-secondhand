@@ -114,3 +114,13 @@ def test_search_uses_default_threshold_when_omitted(client):
     results = resp.json()["results"]
     assert results, "默认阈值下应能召回耳机"
     assert results[0]["goodsId"] == 1
+
+def test_internal_endpoints_fail_closed(client, monkeypatch):
+    from app.config import settings
+    assert client.get("/ai/ops/kb/shards", headers={"X-Ops-Token": "invalid"}).status_code == 401
+    assert client.post("/ai/index/rebuild", json={"items": []}, headers={"X-Ops-Token": "invalid"}).status_code == 401
+    monkeypatch.setattr(settings, "ops_token", "")
+    assert client.get("/ai/ops/kb/shards").status_code == 401
+
+def test_search_rejects_unbounded_top_k(client):
+    assert client.post("/ai/search", json={"query": "test", "top_k": 101}).status_code == 422

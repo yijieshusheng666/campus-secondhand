@@ -1,83 +1,136 @@
-# 校园二手交易平台 —— 三服务编排
-#
-# 用法：
-#   1. 准备配置：demo1/src/main/resources/application.properties（gitignore，需从
-#      application-template.properties 复制并填好 MySQL 账号）
-#   2. docker compose up -d
-#   3. 前端：http://localhost:5173   AI 健康检查：http://localhost:8000/health
-#
-# 说明：数据库与前端用 host 模式跑本机（演示环境不装 MySQL 容器，省内存），
-#      需要完全隔离时把 mysql / frontend 两段改成镜像即可。
+# Local demo by default: the ONLY published port is the Web UI on loopback.
+# For an HTTPS deployment add docker-compose.tls.yml (see deploy/README.md).
+x-ui: &ui
+  build:
+    context: .
+    dockerfile: deploy/frontend.Dockerfile
+  networks: [edge]
+  depends_on:
+    backend:
+      condition: service_healthy
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
 
 services:
-  # ---- AI 服务（FastAPI）----
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in your private environment}
+      MYSQL_DATABASE: secondhand
+      MYSQL_USER: secondhand
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in your private environment}
+    command: ["--require-secure-transport=ON", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --user=\"$$MYSQL_USER\" --database=\"$$MYSQL_DATABASE\" --host=127.0.0.1 --ssl-mode=REQUIRED -e 'SELECT 1' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 40s
+    restart: unless-stopped
+    networks: [data]
+    security_opt: [no-new-privileges:true]
+
   ai-service:
     build:
       context: .
       dockerfile: ai-service/Dockerfile
-    container_name: campus-ai
-    ports:
-      - "8000:8000"
     environment:
-      # 未配 LLM key 时自动降级为抽取式回答（mode=extractive），功能不中断
-      LLM_API_KEY: "${LLM_API_KEY:-}"
-      LLM_BASE_URL: "${LLM_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}"
-      LLM_MODEL: "${LLM_MODEL:-glm-4-flash}"
-      # 运营端接口令牌；留空表示本地演示不校验
-      OPS_TOKEN: "${OPS_TOKEN:-}"
-      EMB_FORCE_TFIDF: "${EMB_FORCE_TFIDF:-true}"
+      OPS_TOKEN: ${OPS_TOKEN:?Set a shared random OPS_TOKEN (at least 32 bytes)}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_TIMEOUT: "20"
+      VISION_API_KEY: ${VISION_API_KEY:-}
+      VISION_BASE_URL: ${VISION_BASE_URL:-}
+      VISION_MODEL: ${VISION_MODEL:-}
+      EMB_FORCE_TFIDF: ${EMB_FORCE_TFIDF:-true}
+      EMB_MODEL: ${EMB_MODEL:-BAAI/bge-small-zh-v1.5}
+      WEB_CONCURRENCY: "1"
     volumes:
-      # 知识库回写与埋点落盘，重启不丢
-      - ./ai-service/data/knowledge:/app/data/knowledge
-      - ./ai-service/data/index:/app/data/index
-      - ./ai-service/data/metrics:/app/data/metrics
+      - ai_knowledge:/app/data/knowledge
+      - ai_index:/app/data/index
+      - ai_metrics:/app/data/metrics
+      - ai_model_cache:/app/data/hf
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 15
+      start_period: 90s
     restart: unless-stopped
-    networks:
-      - campus
+    # AI requires outbound access only when a configured remote model is used.
+    networks: [app]
+    security_opt: [no-new-privileges:true]
 
-  # ---- 后端（Spring Boot）----
   backend:
     build:
       context: ./demo1
       dockerfile: Dockerfile
-    container_name: campus-backend
-    ports:
-      - "8080:8080"
     environment:
-      # 覆盖 application.properties 里的值（容器内用服务名连 MySQL）
-      SPRING_DATASOURCE_URL: "jdbc:mysql://host.docker.internal:3306/secondhand?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
-      SPRING_DATASOURCE_USERNAME: "${MYSQL_USER:-root}"
-      SPRING_DATASOURCE_PASSWORD: "${MYSQL_PASSWORD:-}"
-      AI_SERVICE_URL: "http://ai-service:8000"
+      SPRING_PROFILES_ACTIVE: dev
+      SPRING_DATASOURCE_URL: ${DATABASE_URL:-jdbc:mysql://db:3306/secondhand?sslMode=REQUIRED&serverTimezone=Asia/Shanghai}
+      SPRING_DATASOURCE_USERNAME: ${DATABASE_USERNAME:-secondhand}
+      SPRING_DATASOURCE_PASSWORD: ${DATABASE_PASSWORD:-${MYSQL_PASSWORD}}
+      SPRING_FLYWAY_BASELINE_ON_MIGRATE: "false"
+      SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: "8080"
-    extra_hosts:
-      # Windows / macOS 下访问宿主机的 MySQL
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      - ai-service
-    restart: unless-stopped
-    networks:
-      - campus
-
-  # ---- 前端（Vite 开发服务器 / 可切成 nginx 静态）----
-  frontend:
-    image: node:20-alpine
-    container_name: campus-frontend
-    working_dir: /app
-    ports:
-      - "5173:5173"
+      MANAGEMENT_SERVER_ADDRESS: 0.0.0.0
+      MANAGEMENT_SERVER_PORT: "9090"
+      AI_SERVICE_URL: http://ai-service:8000
+      AI_OPS_TOKEN: ${OPS_TOKEN:?Set a shared random OPS_TOKEN}
+      APP_AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET (at least 32 bytes)}
+      APP_ORDER_DATA_KEY: ${ORDER_DATA_KEY:?Set ORDER_DATA_KEY (Base64 32 bytes)}
+      APP_AUTH_COOKIE_SECURE: "false"
+      APP_CORS_ALLOWED_ORIGINS: http://127.0.0.1:8091,http://localhost:8091
+      APP_BOOTSTRAP_ADMIN_STUID: ${BOOTSTRAP_ADMIN_STUID:-}
+      APP_BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      APP_BOOTSTRAP_DEMO: "false"
+      APP_UPLOAD_DIR: /app/uploads
+      APP_PRIVATE_EVIDENCE_DIR: /app/private-evidence
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=70 -Dfile.encoding=UTF-8"
     volumes:
-      - ./frontend:/app
-      - /app/node_modules
-    # 容器内访问后端走服务名，不能用 localhost
-    command: sh -c "npm install && npx vite --host 0.0.0.0 --port 5173"
-    environment:
-      VITE_API_BASE: "/api"
+      - uploads:/app/uploads
+      - private_evidence:/app/private-evidence
     depends_on:
-      - backend
-    networks:
-      - campus
+      db:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:9090/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    restart: unless-stopped
+    networks: [edge, app, data]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
+  frontend:
+    <<: *ui
+    ports:
+      - "127.0.0.1:8091:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
 
 networks:
-  campus:
-    driver: bridge
+  edge:
+  app:
+  data:
+    internal: true
+
+volumes:
+  mysql_data:
+  uploads:
+  private_evidence:
+  ai_knowledge:
+  ai_index:
+  ai_metrics:
+  ai_model_cache:

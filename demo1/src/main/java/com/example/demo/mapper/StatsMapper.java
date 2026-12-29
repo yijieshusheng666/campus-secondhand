@@ -24,4 +24,7 @@ public interface StatsMapper {
     Map<String, Object> orderSummary();
 
     Map<String, Object> goodsPriceSummary();
+    List<Map<String,Object>> repeatedTradingPairs();
+    List<Map<String,Object>> pendingReservationAbuse();
+    List<Map<String,Object>> adverseRulingPatterns();
 }

@@ -14,6 +14,10 @@ public interface WantedMapper {
 
     List<Wanted> findByUserId(@Param("userId") Long userId);
 
+    List<Wanted> findRecentByUserId(@Param("userId") Long userId, @Param("limit") int limit);
+
+    List<Wanted> findByStatusPage(@Param("status") String status, @Param("limit") int limit, @Param("offset") int offset);
+
     List<Wanted> findByStatus(@Param("status") String status);
 
     int insert(Wanted wanted);

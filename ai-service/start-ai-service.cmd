@@ -33,6 +33,6 @@ echo [??] ???? http://127.0.0.1:8000/health
 echo [??] ???? http://127.0.0.1:8000/docs
 echo [??] ???????????
 echo.
-".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
+".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --limit-concurrency 24 --no-access-log
 
 pause

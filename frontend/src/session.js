@@ -1,71 +1,135 @@
-/**
- * 当前登录用户的唯一数据源。
- *
- * 以前每个组件各自 `JSON.parse(localStorage.user)` 读一份快照，个人中心改完头像/昵称后，
- * 导航栏那份快照不会更新 —— 表现就是右上角头像一直是昵称首字。
- * 现在统一走这个共享的响应式对象：谁改了都往这里写，用到它的组件立刻同步，
- * localStorage 仍然作为持久化（刷新页面、重开标签页后还在）。
- *
- * 登录令牌（token）也在这里管：它是服务端判定调用方身份的唯一依据，
- * 与 user 同生共死 —— 退出登录必须两个一起清。
- */
 import { ref } from 'vue'
+import { publicUser, profilePatch } from './utils/sessionPolicy.js'
 
-const KEY = 'user'
-const TOKEN_KEY = 'token'
+// The only credential is the server-issued HttpOnly cookie. Never trust or persist
+// a client-created identity, password, or bearer token in browser storage.
+export const currentUser = ref(null)
+export const sessionChecking = ref(false)
+export const sessionRevision = ref(0)
+const SIGNAL = 'campus-session-changed'
+let generation = 0
+let lastCheck = 0
+let pending = null
 
-function read() {
+function eraseLegacyStorage() {
   try {
-    return JSON.parse(localStorage.getItem(KEY) || 'null')
-  } catch (e) {
-    return null
-  }
-}
-
-export const currentUser = ref(read())
-
-/** 登录令牌；未登录为空串。api.js 会给每个请求带上它。 */
-export const token = ref(localStorage.getItem(TOKEN_KEY) || '')
-
-export function getToken() {
-  return token.value
-}
-
-/**
- * 整体替换：登录成功后写入（user + token）；传 null 表示退出登录。
- *
- * 注意退出时 token 必须一起清：只清 user 的话，本地还留着一个有效令牌，
- * 下一个人在这台机器上打开页面，请求依然会以你的身份发出去。
- */
-export function setUser(user, authToken) {
-  currentUser.value = user || null
-  if (user) {
-    localStorage.setItem(KEY, JSON.stringify(user))
-    if (authToken) {
-      token.value = authToken
-      localStorage.setItem(TOKEN_KEY, authToken)
+    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+    for (const key of keys) {
+      if (key === 'token' || key === 'user' || key === 'addressList' || key?.startsWith('chatHistory')) {
+        localStorage.removeItem(key)
+      }
     }
-  } else {
-    localStorage.removeItem(KEY)
-    token.value = ''
-    localStorage.removeItem(TOKEN_KEY)
+  } catch { /* Browser storage may be unavailable; no auth state depends on it. */ }
+}
+eraseLegacyStorage()
+
+export function sessionGeneration() { return generation }
+
+function applyUser(candidate, force = false) {
+  const user = publicUser(candidate)
+  if (force || (currentUser.value?.id ?? null) !== (user?.id ?? null)) {
+    generation++
+    sessionRevision.value++
   }
+  currentUser.value = user
 }
 
-/** 局部更新（改昵称、换头像、补 role…），改完立即写回 localStorage。 */
+function notifySessionChange() {
+  try {
+    localStorage.setItem(SIGNAL, String(Date.now()) + ':' + Math.random())
+    return
+  } catch { /* BroadcastChannel is a fallback. */ }
+  try { channel?.postMessage('changed') } catch { /* The next focus revalidates. */ }
+}
+
+export function setUser(user) {
+  applyUser(user, true)
+  lastCheck = Date.now()
+  notifySessionChange()
+}
+
 export function patchUser(patch) {
-  // 未登录时直接返回：以前这里会凭空构造出 {…patch} 并写进 localStorage，
-  // 造出一个「半登录」用户，导航栏会显示成一个没有 id 的假账号。
   if (!currentUser.value) return
-  currentUser.value = { ...currentUser.value, ...patch }
-  localStorage.setItem(KEY, JSON.stringify(currentUser.value))
+  currentUser.value = { ...currentUser.value, ...profilePatch(patch) }
+  // Other tabs re-read the authoritative account, not the patch.
+  notifySessionChange()
 }
 
-/** 从 localStorage 重新读一遍（路由切换、别的标签页改过时用）。没变化就不动，避免多余重渲染。 */
-export function reloadUser() {
-  token.value = localStorage.getItem(TOKEN_KEY) || ''
-  const next = read()
-  if (JSON.stringify(next) !== JSON.stringify(currentUser.value)) {
-    currentUser.value = next
+export function clearSession() {
+  const hadUser = !!currentUser.value
+  applyUser(null, true)
+  lastCheck = Date.now()
+  if (hadUser) notifySessionChange()
+}
+
+export async function refreshSession({ force = false, invalidate = false } = {}) {
+  if (invalidate) {
+    applyUser(null, true)
+    pending = null
+    lastCheck = 0
+  } else if (pending) return pending
+  if (!force && Date.now() - lastCheck < 15_000) return currentUser.value
+  const expected = generation
+  sessionChecking.value = true
+  const task = (async () => {
+    try {
+      const response = await fetch('/api/auth/me', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(9000)
+      })
+      const data = response.ok ? await response.json() : null
+      if (expected === generation) {
+        applyUser(data?.success === true ? data.user : null)
+        lastCheck = Date.now()
+      }
+    } catch {
+      // Fail closed for protected navigation; clear previously rendered private data.
+      if (expected === generation) {
+        applyUser(null)
+        lastCheck = 0
+      }
+    }
+    return currentUser.value
+  })()
+  pending = task
+  try { return await task }
+  finally {
+    if (pending === task) {
+      pending = null
+      sessionChecking.value = false
+    }
   }
+}
+
+export function sessionReady() { return refreshSession() }
+export function reloadUser() { return refreshSession({ force: true }) }
+
+export async function logoutSession() {
+  const response = await fetch('/api/auth/logout', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'X-CSRF-Guard': '1', Accept: 'application/json' },
+    signal: AbortSignal.timeout(10000)
+  })
+  if (!response.ok && response.status !== 401) throw new Error('退出失败')
+  const hadUser = !!currentUser.value
+  clearSession()
+  if (!hadUser) notifySessionChange()
+}
+
+// Cross-tab signals contain no user ID, token, or profile. Immediately hide stale data
+// and verify the new shared cookie before granting access to protected views.
+let channel = null
+function remoteChange() {
+  void refreshSession({ force: true, invalidate: true })
+}
+if (typeof window !== 'undefined') {
+  if (typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel(SIGNAL)
+    channel.addEventListener('message', remoteChange)
+  }
+  window.addEventListener('storage', e => { if (e.key === SIGNAL) remoteChange() })
+  window.addEventListener('focus', () => { void refreshSession({ force: true }) })
 }

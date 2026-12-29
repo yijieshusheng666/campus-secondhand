@@ -16,6 +16,18 @@
         ORDER BY created_at DESC, id DESC
     </select>
 
+    <select id="findRecentByUserId" resultType="com.example.demo.entity.Wanted">
+        SELECT <include refid="cols"/> FROM wanted
+        WHERE user_id = #{userId}
+        ORDER BY created_at DESC, id DESC LIMIT #{limit}
+    </select>
+
+    <select id="findByStatusPage" resultType="com.example.demo.entity.Wanted">
+        SELECT <include refid="cols"/> FROM wanted
+        WHERE status = #{status}
+        ORDER BY created_at DESC, id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+
     <select id="findByStatus" resultType="com.example.demo.entity.Wanted">
         SELECT <include refid="cols"/> FROM wanted
         WHERE status = #{status}

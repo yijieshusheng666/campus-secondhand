@@ -11,22 +11,39 @@ import com.example.demo.entity.Goods;
 public interface GoodsMapper {
 
     /** 前台可见商品：只在售，支持分类 + 关键词（标题/分类/描述/课程号）。 */
-    List<Goods> findAvailable(@Param("category") String category,
-                              @Param("keyword") String keyword);
+    default List<Goods> findAvailable(String category, String keyword) {
+        return findAvailablePage(category, keyword, 100, 0);
+    }
+
+    List<Goods> findAvailablePage(@Param("category") String category, @Param("keyword") String keyword,
+                                  @Param("limit") int limit, @Param("offset") long offset);
+    List<Goods> findRecentByUserId(@Param("userId") Long userId, @Param("limit") int limit);
+    List<Goods> findMinePage(@Param("userId") Long userId, @Param("limit") int limit, @Param("offset") long offset);
+    List<Goods> findPricingCandidates(@Param("category") String category, @Param("keyword") String keyword, @Param("limit") int limit);
+    List<Goods> findByIds(@Param("ids") List<Long> ids);
+    List<Goods> findByStatusPage(@Param("status") String status, @Param("limit") int limit, @Param("offset") long offset);
 
     /** 按 id 查询（不限制状态，详情、订单、消息、管理端都要用）。 */
     Goods findById(@Param("id") Long id);
 
-    List<Goods> findAll();
+    Long lockById(@Param("id") Long id);
 
-    List<Goods> findByStatus(@Param("status") String status);
+    int changeStatus(@Param("id") Long id, @Param("expected") String expected, @Param("target") String target);
 
-    List<Goods> findByUserId(@Param("userId") Long userId);
+    @Deprecated default List<Goods> findAll(){return findAvailablePage(null,null,100,0); }
+
+    @Deprecated default List<Goods> findByStatus(String status){return findByStatusPage(status,100,0); }
+
+    @Deprecated default List<Goods> findByUserId(Long userId){return findMinePage(userId,100,0); }
 
     /** 管理端列表：可按关键词 / 分类 / 状态筛选，包含所有状态。 */
-    List<Goods> searchAdmin(@Param("keyword") String keyword,
-                            @Param("category") String category,
-                            @Param("status") String status);
+    default List<Goods> searchAdmin(String keyword, String category, String status) {
+        return searchAdminPage(keyword, category, status, 100, 0);
+    }
+    List<Goods> searchAdminPage(@Param("keyword") String keyword, @Param("category") String category,
+                                 @Param("status") String status, @Param("limit") int limit, @Param("offset") long offset);
+    long countAdmin(@Param("keyword") String keyword, @Param("category") String category,
+                    @Param("status") String status);
 
     int insert(Goods goods);
 

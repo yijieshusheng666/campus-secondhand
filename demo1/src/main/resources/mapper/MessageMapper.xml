@@ -1,27 +1,46 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.example.demo.mapper.MessageMapper">
-
-    <sql id="cols">
-        id, goods_id, goods_title, from_user_id, to_user_id, content, created_at
+    <sql id="cols">id, goods_id, goods_title, from_user_id, to_user_id, content, created_at</sql>
+    <sql id="pair">
+        goods_id=#{goodsId} AND ((from_user_id=#{a} AND to_user_id=#{b}) OR (from_user_id=#{b} AND to_user_id=#{a}))
     </sql>
-
-    <select id="findConversation" resultType="com.example.demo.entity.Message">
-        SELECT <include refid="cols"/> FROM messages
-        WHERE goods_id = #{goodsId}
-          AND ((from_user_id = #{a} AND to_user_id = #{b})
-            OR (from_user_id = #{b} AND to_user_id = #{a}))
-        ORDER BY created_at ASC, id ASC
+    <select id="findConversationPage" resultType="com.example.demo.entity.Message">
+        SELECT <include refid="cols"/> FROM (
+            SELECT <include refid="cols"/> FROM messages WHERE <include refid="pair"/>
+            <if test="beforeId != null">AND id &lt; #{beforeId}</if>
+            ORDER BY id DESC LIMIT #{limit}
+        ) recent ORDER BY id ASC
     </select>
-
-    <select id="findByUserId" resultType="com.example.demo.entity.Message">
-        SELECT <include refid="cols"/> FROM messages
-        WHERE from_user_id = #{userId} OR to_user_id = #{userId}
-        ORDER BY created_at DESC, id DESC
+    <select id="hasConversation" resultType="int">
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM messages WHERE <include refid="pair"/>) THEN 1 ELSE 0 END
     </select>
-
+    <select id="hasRelatedOrder" resultType="int">
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM orders
+            WHERE goods_id=#{goodsId} AND buyer_id=#{buyerId} AND seller_id=#{sellerId}) THEN 1 ELSE 0 END
+    </select>
+    <select id="findConversations" resultType="java.util.LinkedHashMap">
+        SELECT recent.goods_id AS goodsId,m.goods_title AS goodsTitle,recent.peer_id AS peerId,
+             COALESCE(u.username,'未知用户') AS peerName,m.content AS lastContent,m.created_at AS lastTime,
+             recent.last_id AS lastMessageId
+        FROM (
+            SELECT msg.goods_id,
+                   CASE WHEN msg.from_user_id=#{userId} THEN msg.to_user_id ELSE msg.from_user_id END AS peer_id,
+                   MAX(msg.id) AS last_id
+            FROM messages msg
+            JOIN goods g ON g.id=msg.goods_id AND g.user_id IN (msg.from_user_id,msg.to_user_id)
+            WHERE (msg.from_user_id=#{userId} OR msg.to_user_id=#{userId}) AND msg.from_user_id&lt;&gt;msg.to_user_id
+            GROUP BY msg.goods_id,CASE WHEN msg.from_user_id=#{userId} THEN msg.to_user_id ELSE msg.from_user_id END
+        ) recent
+        JOIN messages m ON m.id=recent.last_id
+        LEFT JOIN users u ON u.id=recent.peer_id
+        ORDER BY recent.last_id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="findEvidenceMessage" resultType="com.example.demo.entity.Message">
+        SELECT <include refid="cols"/> FROM messages WHERE id=#{id} AND <include refid="pair"/>
+    </select>
     <insert id="insert" parameterType="com.example.demo.entity.Message" useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO messages (goods_id, goods_title, from_user_id, to_user_id, content, created_at)
-        VALUES (#{goodsId}, #{goodsTitle}, #{fromUserId}, #{toUserId}, #{content}, #{createdAt})
+        INSERT INTO messages (goods_id,goods_title,from_user_id,to_user_id,content,created_at)
+        VALUES (#{goodsId},#{goodsTitle},#{fromUserId},#{toUserId},#{content},#{createdAt})
     </insert>
 </mapper>

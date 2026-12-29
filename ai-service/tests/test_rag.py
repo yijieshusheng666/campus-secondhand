@@ -338,7 +338,7 @@ def test_ops_lists_shards_and_entries(client):
 
 
 def test_ops_create_then_retrievable(client):
-    created = client.post("/ai/ops/kb/entries", headers={"X-Operator": "tester"}, json={
+    created = client.post("/ai/ops/kb/entries", headers={"X-Operator": "7"}, json={
         "shard": "faq", "title": "测试新增知识条目",
         "content": "这是一条通过运营接口新增的测试知识，用于验证增量向量化是否生效。",
         "tags": ["测试"], "source": "自动化测试",
@@ -351,23 +351,23 @@ def test_ops_create_then_retrievable(client):
     assert any(h.id == created["id"] for h in hits)
 
     audit = client.get("/ai/ops/kb/audit", params={"limit": 5}).json()
-    assert any(a["action"] == "create" and a["operator"] == "tester" for a in audit["data"])
+    assert any(a["action"] == "create" and a["operator"] == "7" for a in audit["data"])
 
     deleted = client.delete(f"/ai/ops/kb/entries/{created['id']}",
-                            headers={"X-Operator": "tester"}).json()
+                            headers={"X-Operator": "7"}).json()
     assert deleted["success"]
     hits, _ = knowledge.search("增量向量化是否生效", top_k=3)
     assert not any(h.id == created["id"] for h in hits)
 
 
 def test_ops_reindex_and_stats(client):
-    rebuilt = client.post("/ai/ops/kb/reindex", headers={"X-Operator": "tester"}).json()
+    rebuilt = client.post("/ai/ops/kb/reindex", headers={"X-Operator": "7"}).json()
     assert rebuilt["success"] and rebuilt["count"] >= 60
 
     summary = client.get("/ai/ops/stats/summary").json()["data"]
     assert summary["total"] > 0
     assert "successRate" in summary and "refused" in summary
-    assert summary["retrieval"] == "BM25 + 向量 + RRF"
+    assert summary["retrieval"] == "BM25 + 哈希词频（非语义）+ RRF"
 
     top = client.get("/ai/ops/stats/top-questions", params={"limit": 5}).json()["data"]
     assert isinstance(top, list)

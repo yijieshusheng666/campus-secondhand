@@ -1,67 +1,46 @@
-"""全链路日志与埋点统计（需求规格 §2.3.3 数据统计 / §5.3 日志）。
+"""Bounded, privacy-preserving service telemetry.
 
-- `trace_span`：一次问答一个 traceId，把「改写后的问句 / 意图 / 两路召回 / 命中条目 /
-  置信度 / 是否拒答」串成一条可回放的日志。
-- `record_event`：落一条问答事件到 JSONL，供运营端统计与导出未命中问题。
+No question text, user identifiers, personal data, or provider error payloads
+are persisted. Statistics group requests by an allowlisted business topic;
+counts refer to this process's service lifetime/last 30 days, not all history.
 """
-
-import json
 import logging
 import os
 import threading
 import time
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+
+from app.config import settings
+from app.jsonl import append
 
 logger = logging.getLogger("rag.trace")
-
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-METRICS_DIR = os.path.join(BASE_DIR, "data", "metrics")
+METRICS_DIR = settings.metrics_dir
 EVENT_FILE = os.path.join(METRICS_DIR, "events.jsonl")
-
 _lock = threading.Lock()
-_state = {
-    "total": 0,
-    "answered": 0,
-    "refused": 0,
-    "by_day": defaultdict(lambda: {"total": 0, "answered": 0, "refused": 0}),
-    "modes": Counter(),
-    "questions": Counter(),
-    "misses": [],       # 拒答/低置信度的问题，用于导出
-}
-
-
-def _ensure_dir() -> None:
-    os.makedirs(METRICS_DIR, exist_ok=True)
+_state = {"total": 0, "answered": 0, "refused": 0,
+          "by_day": defaultdict(lambda: {"total": 0, "answered": 0, "refused": 0}),
+          "modes": Counter(), "questions": Counter(), "misses": deque(maxlen=200)}
+_TOPICS = ("退款", "订单", "实名认证", "登录", "发布", "求购", "搜索", "交易", "举报", "纠纷", "面交", "估价", "教材", "付款", "评价")
 
 
 class Trace:
-    def __init__(self, name: str):
-        self.name = name
-        self.trace_id = uuid.uuid4().hex[:12]
-        self.started = time.perf_counter()
-        self.data: dict = {}
+    def __init__(self, name):
+        self.name, self.trace_id, self.started = name, uuid.uuid4().hex[:12], time.perf_counter()
 
-    def update(self, fields: dict | None = None, **kwargs) -> None:
-        """同时支持 update(a=1) 与 update({"a": 1}) 两种写法。"""
-        if fields:
-            self.data.update(fields)
-        if kwargs:
-            self.data.update(kwargs)
+    def update(self, fields=None, **kwargs):
+        # Deliberately do not store arbitrary input/derived query text.
+        return None
 
-    def finish(self) -> None:
-        cost = round((time.perf_counter() - self.started) * 1000)
-        logger.info(
-            "trace=%s op=%s cost=%dms %s",
-            self.trace_id, self.name, cost,
-            json.dumps(self.data, ensure_ascii=False),
-        )
+    def finish(self):
+        logger.info("trace=%s op=%s cost=%dms", self.trace_id, self.name,
+                    round((time.perf_counter() - self.started) * 1000))
 
 
 @contextmanager
-def trace_span(name: str):
+def trace_span(name):
     trace = Trace(name)
     try:
         yield trace
@@ -69,70 +48,55 @@ def trace_span(name: str):
         trace.finish()
 
 
-def record_event(kind: str, question: str, refused: bool, hits, mode: str) -> None:
-    """记录一次问答，用于 Top N / 未命中 / 成功率统计（需求 §2.3.3）。"""
+def _topic(question):
+    return next((topic for topic in _TOPICS if topic in question), "其他问题")
+
+
+def record_event(kind, question, refused, hits, mode):
     today = date.today().isoformat()
+    topic = _topic(question)
+    confidence = hits[0].confidence if hits else 0.0
+    now = datetime.now().isoformat(timespec="seconds")
     with _lock:
         _state["total"] += 1
         _state["by_day"][today]["total"] += 1
+        cutoff = (date.today() - timedelta(days=30)).isoformat()
+        for day in list(_state["by_day"]):
+            if day < cutoff:
+                del _state["by_day"][day]
         if refused:
             _state["refused"] += 1
             _state["by_day"][today]["refused"] += 1
-            _state["misses"].append({
-                "question": question,
-                "at": datetime.now().isoformat(timespec="seconds"),
-                "confidence": hits[0].confidence if hits else 0.0,
-            })
-            if len(_state["misses"]) > 200:
-                _state["misses"] = _state["misses"][-200:]
+            _state["misses"].append({"question": topic, "at": now, "confidence": confidence})
         else:
             _state["answered"] += 1
             _state["by_day"][today]["answered"] += 1
         _state["modes"][mode] += 1
-        _state["questions"][question.strip()] += 1
-
+        _state["questions"][topic] += 1
     try:
-        _ensure_dir()
-        with open(EVENT_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps({
-                "kind": kind,
-                "question": question.strip(),
-                "refused": refused,
-                "mode": mode,
-                "hitIds": [h.id for h in hits],
-                "confidence": hits[0].confidence if hits else 0.0,
-                "at": datetime.now().isoformat(timespec="seconds"),
-            }, ensure_ascii=False) + "\n")
-    except OSError as exc:
-        logger.warning("问答事件落盘失败：%s", exc)
+        append(EVENT_FILE, {"kind": kind, "question": topic, "refused": refused,
+                            "mode": mode, "confidence": confidence, "at": now})
+    except OSError:
+        logger.warning("Unable to persist telemetry event")
 
 
-def summary(days: int = 7) -> dict:
-    """运营端核心指标：问答量、回答成功率、拒答次数、模式分布。"""
-    total = _state["total"]
-    answered = _state["answered"]
-    return {
-        "total": total,
-        "answered": answered,
-        "refused": _state["refused"],
-        "successRate": round(answered / total, 4) if total else 0.0,
-        "refuseRate": round(_state["refused"] / total, 4) if total else 0.0,
-        "modes": dict(_state["modes"]),
-        "byDay": {day: dict(values) for day, values in
-                  sorted(_state["by_day"].items())[-days:]},
-    }
+def summary(days=7):
+    with _lock:
+        total, answered = _state["total"], _state["answered"]
+        return {"total": total, "answered": answered, "refused": _state["refused"],
+                "successRate": round(answered / total, 4) if total else 0.0,
+                "refuseRate": round(_state["refused"] / total, 4) if total else 0.0,
+                "modes": dict(_state["modes"]), "scope": "current-process",
+                "byDay": {day: dict(values) for day, values in sorted(_state["by_day"].items())[-days:]}}
 
 
-def top_questions(limit: int = 10) -> list[dict]:
-    """高频问题 Top N（需求 §2.3.3）。"""
-    counter = Counter(_state["questions"])
+def top_questions(limit=10):
+    with _lock:
+        counter = _state["questions"].copy()
     total = sum(counter.values()) or 1
-    return [
-        {"question": q, "count": c, "ratio": round(c / total, 4)}
-        for q, c in counter.most_common(limit)
-    ]
+    return [{"question": q, "count": c, "ratio": round(c / total, 4)} for q, c in counter.most_common(limit)]
 
 
-def misses(limit: int = 50) -> list[dict]:
-    """未命中/拒答问题清单（需求 §2.3.3：导出后人工补充进知识库）。"""
-    return list(reversed(_state["misses"]))[:limit]
+def misses(limit=50):
+    with _lock:
+        return list(reversed(_state["misses"]))[:limit]

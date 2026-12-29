@@ -1,11 +1,14 @@
 <script setup>
 import { ref, reactive } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
 import { setUser } from '../session'
+import { safeReturnPath, validStrongPassword } from '../utils/sessionPolicy'
 
 const router = useRouter()
+const route = useRoute()
+const submitting = ref(false)
 const activeTab = ref('login')
 const loginForm = reactive({ stuid: '', password: '' })
 const regForm = reactive({ username: '', stuid: '', password: '' })
@@ -16,38 +19,48 @@ const loginApi = useApiRequest('登录失败，请重试')
 const registerApi = useApiRequest('注册失败，请重试')
 
 async function onLogin() {
-  if (!loginForm.stuid.trim() || !loginForm.password.trim()) {
+  if (submitting.value) return
+  if (!loginForm.stuid.trim() || !loginForm.password) {
     ElMessage.warning('请输入账号和密码')
     return
   }
   const params = new URLSearchParams()
   params.append('stuid', loginForm.stuid.trim())
-  params.append('password', loginForm.password.trim())
+  params.append('password', loginForm.password)
+  submitting.value = true
   try {
     const { data } = await loginApi.post('/login', params)
     if (!data.success) {
       ElMessage.error(data.msg || data.message || '登录失败')
       return
     }
-    // 写进共享会话对象（同时落 localStorage），导航栏立刻显示新登录的用户和头像。
-    // token 必须一起存：之后所有需要身份的请求都靠它，缺了它后端会一律判为未登录。
-    setUser(data.user, data.token)
+    // Cookie issued by the server stays HttpOnly; only presentation fields enter memory.
+    setUser(data.user)
     ElMessage.success('登录成功')
-    router.push('/')
+    router.replace(data.user?.mustChangePassword || data.mustChangePassword ? '/change-password' : safeReturnPath(route.query.redirect))
   } catch {
-    // useApiRequest 已统一提示过业务无关的失败，这里只需吞掉异常防止外层冒泡
+    // useApiRequest 已统一提示。
+  } finally {
+    loginForm.password = ''
+    submitting.value = false
   }
 }
 
 async function onRegister() {
-  if (!regForm.username.trim() || !regForm.stuid.trim() || !regForm.password.trim()) {
+  if (submitting.value) return
+  if (!regForm.username.trim() || !regForm.stuid.trim() || !regForm.password) {
     ElMessage.warning('请填写完整信息')
     return
   }
   const params = new URLSearchParams()
   params.append('username', regForm.username.trim())
   params.append('stuid', regForm.stuid.trim())
-  params.append('password', regForm.password.trim())
+  if (!validStrongPassword(regForm.password)) {
+    ElMessage.warning('密码须为12–64位并包含字母和数字')
+    return
+  }
+  params.append('password', regForm.password)
+  submitting.value = true
   try {
     const { data } = await registerApi.post('/register', params)
     if (!data.success) {
@@ -59,6 +72,9 @@ async function onRegister() {
     loginForm.stuid = regForm.stuid
   } catch {
     // 同上：网络/HTTP 错误已被 useApiRequest 处理
+  } finally {
+    regForm.password = ''
+    submitting.value = false
   }
 }
 </script>
@@ -73,10 +89,10 @@ async function onRegister() {
               <el-input v-model="loginForm.stuid" placeholder="请输入学号" />
             </el-form-item>
             <el-form-item label="密码">
-              <el-input v-model="loginForm.password" type="password" placeholder="请输入密码" show-password
+              <el-input v-model="loginForm.password" type="password" placeholder="请输入密码" autocomplete="current-password" show-password
                 @keyup.enter="onLogin" />
             </el-form-item>
-            <el-button type="primary" class="submit-btn" @click="onLogin">登录</el-button>
+            <el-button type="primary" class="submit-btn" :loading="submitting" @click="onLogin">登录</el-button>
           </el-form>
         </el-tab-pane>
 
@@ -89,10 +105,10 @@ async function onRegister() {
               <el-input v-model="regForm.stuid" placeholder="请输入学号" />
             </el-form-item>
             <el-form-item label="密码">
-              <el-input v-model="regForm.password" type="password" placeholder="请输入密码" show-password
+              <el-input v-model="regForm.password" type="password" placeholder="12–64位，包含字母和数字" autocomplete="new-password" show-password
                 @keyup.enter="onRegister" />
             </el-form-item>
-            <el-button type="primary" class="submit-btn" @click="onRegister">注册</el-button>
+            <el-button type="primary" class="submit-btn" :loading="submitting" @click="onRegister">注册</el-button>
           </el-form>
         </el-tab-pane>
       </el-tabs>

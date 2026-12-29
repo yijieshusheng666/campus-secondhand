@@ -21,6 +21,8 @@ public interface CategoryMapper {
 
     int countByNameExcludingId(@Param("name") String name, @Param("id") Long id);
 
+    List<Long> lockAllIds();
+    int countWantedByCategory(@Param("name")String name);
     int countGoodsByCategory(@Param("name") String name);
 
     int insert(Category category);

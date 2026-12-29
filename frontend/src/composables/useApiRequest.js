@@ -18,7 +18,7 @@
  * 调用方只关心成功路径。</p>
  */
 import { ElMessage } from 'element-plus'
-import request from '../api'
+import request, { friendlyError } from '../api'
 
 /**
  * 包一层 axios，返回值统一是 `{ data, response }`。
@@ -40,18 +40,14 @@ export function useApiRequest(fallbackError) {
       const response = await request.request({ method, url, ...config })
       return { data: response.data, response }
     } catch (e) {
-      if (!silent) {
+      if (!silent && e.code !== 'ERR_CANCELED') {
         // 顺序很关键：这里**不能**用 e.message。
         // axios 的 e.message 永远有值（"Request failed with status code 500"、
         // "timeout of 10000ms exceeded"），排在前面会让调用方传的中文 fallbackError
         // 永远轮不到，用户看到的是一句英文。
         // 后端返回非 JSON 错误体（Spring 默认的 500/404 HTML）时正是这种情况。
-        const msg = e.response?.data?.message
-          || e.response?.data?.msg
-          || (e.code === 'ECONNABORTED' ? '请求超时，请稍后重试' : null)
-          || fallbackError
-          || (e.response ? `服务异常（${e.response.status}），请稍后重试`
-                         : '网络连接失败，请检查后端服务')
+        const msg = friendlyError(e.response?.status, e.response?.data,
+          e.code === 'ECONNABORTED' ? '请求超时，请稍后重试' : fallbackError || '网络连接或请求失败，请稍后重试')
         ElMessage.error(typeof msg === 'string' ? msg : '请求失败')
       }
       throw e

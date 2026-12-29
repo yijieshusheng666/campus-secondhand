@@ -35,6 +35,8 @@ for _name in os.listdir(_KB_SRC):
     if _name.endswith(".json"):
         shutil.copyfile(os.path.join(_KB_SRC, _name), os.path.join(_KB_DST, _name))
 os.environ["KNOWLEDGE_DIR"] = _KB_DST
+os.environ["OPS_TOKEN"] = "test-internal-token-only-32-bytes-not-production"
+os.environ["METRICS_DIR"] = tempfile.mkdtemp(prefix="ai-metrics-test-")
 
 # 不再手工压低阈值：config.default_threshold 已按向量模式取默认值，
 # 词袋模式对应 0.20（实测标定），测试直接用真实默认值更有覆盖意义。
@@ -49,7 +51,7 @@ import pytest
 def client():
     from fastapi.testclient import TestClient
     from app.main import app
-    return TestClient(app)
+    return TestClient(app, headers={"X-Ops-Token": os.environ["OPS_TOKEN"]})
 
 
 @pytest.fixture(autouse=True, scope="session")

@@ -1,0 +1,36 @@
+groups:
+  - name: campus-secondhand
+    rules:
+      - alert: BackendUnavailable
+        expr: up{job="campus-secondhand-backend"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Backend metrics not available"
+      - alert: DatabaseConnectionPoolWaiting
+        expr: hikaricp_connections_pending{job="campus-secondhand-backend"} > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Database connections waiting for an available slot"
+      - alert: HttpServerErrorRate
+        expr: |
+          sum(rate(http_server_requests_seconds_count{job="campus-secondhand-backend",status=~"5.."}[5m]))
+          / clamp_min(sum(rate(http_server_requests_seconds_count{job="campus-secondhand-backend"}[5m])), 0.001) > 0.05
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "HTTP 5xx rate above 5%"
+      - alert: HighHttpP95
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{job="campus-secondhand-backend"}[5m]))) > 3
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "HTTP p95 exceeds three seconds"
+      - alert: LowDiskSpace
+        expr: disk_free_bytes{job="campus-secondhand-backend"} / clamp_min(disk_total_bytes{job="campus-secondhand-backend"}, 1) < 0.10
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Backend filesystem free capacity below 10%"

@@ -1,0 +1,9 @@
+# Profile used only for the HTTPS deployment. Secrets and DB URL must be external.
+# In Docker the management port is reachable only in the private app network.
+server:
+  forward-headers-strategy: framework
+app:
+  auth:
+    cookie-secure: true
+  bootstrap:
+    demo: false

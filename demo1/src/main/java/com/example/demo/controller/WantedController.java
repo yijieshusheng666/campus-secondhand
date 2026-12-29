@@ -22,6 +22,7 @@ import com.example.demo.entity.Goods;
 import com.example.demo.entity.User;
 import com.example.demo.entity.Wanted;
 import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.mapper.CategoryMapper;
 import com.example.demo.mapper.UserMapper;
 import com.example.demo.mapper.WantedMapper;
 import com.example.demo.service.WantedMatchService;
@@ -48,11 +49,14 @@ public class WantedController {
     private GoodsMapper goodsMapper;
 
     @Autowired
+    private CategoryMapper categoryMapper;
+
+    @Autowired
     private WantedMatchService matchService;
 
     // 发布求购：返回时顺带把首轮匹配结果带上，让"撮合"当场可见。发布人取自 token
     @PostMapping
-    @Transactional
+    // Insert is a single autocommitted statement. AI matching must run after it, outside a DB transaction.
     public ResponseEntity<?> create(@RequestBody Map<String, Object> body) {
         Long userId = AuthContext.requireUserId();
         String title = RequestUtils.textOf(body, "title");
@@ -78,14 +82,31 @@ public class WantedController {
         wanted.setUserId(userId);
         wanted.setUserName(user.getUsername());
         wanted.setTitle(title);
-        wanted.setCategory(RequestUtils.textOf(body, "category"));
-        wanted.setMaxPrice(RequestUtils.decimalOf(body, "maxPrice"));
+        String category = RequestUtils.textOf(body, "category");
+        if (category.isBlank() || "不限".equals(category)) category = null;
+        if (category != null && (category.length() > 100 || categoryMapper.findByName(category) == null))
+            return ResponseEntity.badRequest().body(ApiResponses.fail("请选择已有分类或不限"));
+        java.math.BigDecimal maxPrice = RequestUtils.decimalOf(body, "maxPrice");
+        if ((maxPrice == null && !RequestUtils.textOf(body, "maxPrice").isBlank()) ||
+                (maxPrice != null && (maxPrice.signum() < 0 ||
+                        maxPrice.compareTo(new java.math.BigDecimal("100000000")) > 0 || maxPrice.scale() > 2)))
+            return ResponseEntity.badRequest().body(ApiResponses.fail("分类或预算超出范围"));
+        wanted.setCategory(category);
+        wanted.setMaxPrice(maxPrice);
         wanted.setDescription(description);
         wanted.setStatus(Wanted.STATUS_OPEN);
         wanted.setCreatedAt(LocalDateTime.now());
-        wantedMapper.insert(wanted);
+        if (wantedMapper.insert(wanted) != 1) throw new IllegalStateException("Wanted insert failed");
 
-        WantedMatchService.MatchResult matched = matchService.matchGoods(wanted, 6);
+        WantedMatchService.MatchResult matched;
+        try {
+            matched = matchService.matchGoods(wanted, 6);
+        } catch (RuntimeException e) {
+            // Demand was already published; a temporary matching failure does not roll it back or report false failure.
+            return ResponseEntity.ok(ApiResponses.ok("求购已发布，暂时无法匹配商品，可稍后查看", Map.of(
+                    "wantedId", wanted.getId(), "matches", List.of(), "matchInfo", List.of(),
+                    "scanned", 0, "semanticCount", 0, "matchingAvailable", false)));
+        }
 
         Map<String, Object> extras = new LinkedHashMap<>();
         extras.put("wantedId", wanted.getId());
@@ -105,7 +126,7 @@ public class WantedController {
     public ResponseEntity<?> mine() {
         Long userId = AuthContext.requireUserId();
         List<Map<String, Object>> items = new ArrayList<>();
-        for (Wanted wanted : wantedMapper.findByUserId(userId)) {
+        for (Wanted wanted : wantedMapper.findRecentByUserId(userId, 200)) {
             items.add(view(wanted));
         }
         Map<String, Object> extras = new LinkedHashMap<>();
@@ -115,9 +136,10 @@ public class WantedController {
 
     // 求购广场：所有进行中的需求
     @GetMapping("/open")
-    public ResponseEntity<?> open() {
+    public ResponseEntity<?> open(@RequestParam(defaultValue = "100") int limit, @RequestParam(defaultValue = "0") int offset) {
+        if (limit < 1 || limit > 200 || offset < 0 || offset > 100000) return ResponseEntity.badRequest().body(ApiResponses.fail("分页参数不正确"));
         List<Map<String, Object>> items = new ArrayList<>();
-        for (Wanted wanted : wantedMapper.findByStatus(Wanted.STATUS_OPEN)) {
+        for (Wanted wanted : wantedMapper.findByStatusPage(Wanted.STATUS_OPEN, limit, offset)) {
             items.add(view(wanted));
         }
         Map<String, Object> extras = new LinkedHashMap<>();
@@ -132,6 +154,9 @@ public class WantedController {
         if (wanted == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("求购不存在"));
         }
+        if (!Wanted.STATUS_OPEN.equals(wanted.getStatus())
+                && !java.util.Objects.equals(AuthContext.userIdOrNull(), wanted.getUserId())
+                && !AuthContext.isAdmin()) return ResponseEntity.notFound().build();
         WantedMatchService.MatchResult matched = matchService.matchGoods(wanted, 6);
         Map<String, Object> extras = new LinkedHashMap<>();
         extras.put("data", matched.getGoods());
@@ -171,8 +196,11 @@ public class WantedController {
         if (goods == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("商品不存在"));
         }
+        if (!Goods.STATUS_ON_SALE.equals(goods.getStatus())
+                && !java.util.Objects.equals(AuthContext.userIdOrNull(), goods.getUserId())
+                && !AuthContext.isAdmin()) return ResponseEntity.notFound().build();
         List<Map<String, Object>> items = new ArrayList<>();
-        for (Wanted wanted : matchService.matchWanted(goods, wantedMapper.findByStatus(Wanted.STATUS_OPEN))) {
+        for (Wanted wanted : matchService.matchWanted(goods, wantedMapper.findByStatusPage(Wanted.STATUS_OPEN, 200, 0))) {
             items.add(view(wanted));
         }
         Map<String, Object> extras = new LinkedHashMap<>();

@@ -6,6 +6,7 @@ import { useApiRequest } from '../composables/useApiRequest'
 import request, { AI_TIMEOUT } from '../api'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { formatTime } from '../utils/format'
+import PageNav from '../components/PageNav.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -20,6 +21,10 @@ const active = ref(null)        // 当前正在沟通的会话
 const messages = ref([])        // 当前会话的消息
 const input = ref('')
 const loading = ref(false)
+const sending = ref(false), convPage = ref(1), hasOlder = ref(false), olderLoading = ref(false)
+const CONV_SIZE = 30, MESSAGE_SIZE = 50
+let convSeq = 0, messageSeq = 0, conversationRevision = 0, refreshing = false
+let alive = true
 const bodyRef = ref(null)
 
 // A5 助手：对话摘要 / 议价话术
@@ -43,33 +48,52 @@ function scrollToBottom() {
   })
 }
 
-async function loadConversations() {
+async function loadConversations(next = convPage.value) {
+  convPage.value = typeof next === 'number' ? next : 1
+  const run = ++convSeq
   if (!user.value) return
   try {
-    const { data } = await api.get('/messages/conversations', { params: { userId: user.value.id } })
-    conversations.value = data
-  } catch (e) {
-    // 静默失败，避免轮询时反复弹提示
-  }
+    const { data } = await api.get('/messages/conversations', {
+      params: { page: convPage.value, size: CONV_SIZE }, silent: true
+    })
+    if (alive && run === convSeq) conversations.value = Array.isArray(data) ? data : []
+  } catch { /* Poll silently; never reuse another account's session data. */ }
 }
 
-async function loadMessages() {
-  if (!active.value) return
-  loading.value = true
+function conversationKey() {
+  return active.value ? active.value.goodsId + ':' + active.value.peerId : ''
+}
+async function loadMessages({ quiet = false, older = false } = {}) {
+  if (!active.value || !user.value) return
+  const key = conversationKey(), revision = conversationRevision, run = ++messageSeq
+  const params = { goodsId: active.value.goodsId, peerId: active.value.peerId, size: MESSAGE_SIZE }
+  const scrollHeight = bodyRef.value?.scrollHeight || 0
+  const scrollTop = bodyRef.value?.scrollTop || 0
+  if (older && messages.value.length) params.beforeId = messages.value[0].id
+  if (!quiet && !older) loading.value = true
+  if (older) olderLoading.value = true
   try {
-    const { data } = await api.get('/messages', {
-      params: { goodsId: active.value.goodsId, userId: user.value.id, peerId: active.value.peerId }
-    })
-    messages.value = data
-    scrollToBottom()
-  } catch (e) {
-    ElMessage.error('消息加载失败，请检查后端服务')
-  } finally {
-    loading.value = false
+    const { data } = await api.get('/messages', { params, silent: quiet })
+    if (!alive || run !== messageSeq || revision !== conversationRevision || key !== conversationKey()) return
+    const batch = Array.isArray(data) ? data : []
+    if (older || !messages.value.length) hasOlder.value = batch.length >= MESSAGE_SIZE
+    const merged = new Map([...messages.value, ...batch].map(m => [m.id, m]))
+    messages.value = [...merged.values()].sort((a, b) => a.id - b.id)
+    await nextTick()
+    if (older && bodyRef.value) bodyRef.value.scrollTop = scrollTop + (bodyRef.value.scrollHeight - scrollHeight)
+    else if (!quiet || scrollHeight - scrollTop - (bodyRef.value?.clientHeight || 0) < 80) scrollToBottom()
+  } catch { /* Visible request errors are handled by useApiRequest. */ }
+  finally {
+    if (run === messageSeq) { loading.value = false; olderLoading.value = false }
   }
 }
 
 async function openConversation(conv) {
+  conversationRevision++
+  messages.value = []
+  hasOlder.value = false
+  input.value = ''
+  assistVisible.value = false
   active.value = { ...conv }
   await loadMessages()
   loadActiveGoods()
@@ -82,8 +106,14 @@ async function openConversation(conv) {
  * 清空后不会继续拉消息，安全。
  */
 function backToList() {
+  conversationRevision++
+  messageSeq++
   active.value = null
+  input.value = ''
   messages.value = []
+  hasOlder.value = false
+  loading.value = false
+  olderLoading.value = false
   activeGoods.value = null
 }
 
@@ -92,9 +122,11 @@ const activeGoods = ref(null)
 
 async function loadActiveGoods() {
   activeGoods.value = null
+  const key = conversationKey()
   if (!active.value?.goodsId) return null
   try {
     const { data } = await api.get(`/goods/${active.value.goodsId}`)
+    if (key !== conversationKey()) return null
     activeGoods.value = data
     return data
   } catch (e) {
@@ -114,7 +146,7 @@ function goGoods() {
 async function resolveFromQuery() {
   const goodsId = route.query.goodsId
   const peerId = route.query.peerId
-  if (!goodsId || !peerId) return
+  if (!/^[1-9]\\d{0,15}$/.test(String(goodsId)) || !/^[1-9]\\d{0,15}$/.test(String(peerId)) || !Number.isSafeInteger(Number(goodsId)) || !Number.isSafeInteger(Number(peerId))) return
 
   let goodsTitle = ''
   let peerName = ''
@@ -127,47 +159,44 @@ async function resolveFromQuery() {
     peerName = data.username
   } catch (e) { /* 忽略 */ }
 
-  active.value = {
-    goodsId: Number(goodsId),
-    goodsTitle,
-    peerId: Number(peerId),
-    peerName
-  }
-  await loadMessages()
+  await openConversation({ goodsId: Number(goodsId), goodsTitle, peerId: Number(peerId), peerName })
 }
 
 async function sendMessage() {
   const text = input.value.trim()
-  if (!text || !active.value) return
+  if (!text || !active.value || sending.value) return
+  if (text.length > 1000) { ElMessage.warning('消息最多1000字'); return }
   if (!user.value) {
     ElMessage.warning('请先登录')
     return
   }
   const payload = {
     goodsId: active.value.goodsId,
-    fromUserId: user.value.id,
     toUserId: active.value.peerId,
     content: text
   }
-  input.value = ''
+  const key = conversationKey()
+  sending.value = true
   try {
     const { data } = await api.post('/messages', payload)
     if (data.success) {
+      if (key === conversationKey() && input.value.trim() === text) input.value = ''
       await loadMessages()
       await loadConversations()
     } else {
       ElMessage.error(data.message || '发送失败')
     }
   } catch (e) {
-    // useApiRequest 已统一提示（或当前是 request.* 直调，由后端 message 自动展示）
-  }
+    // useApiRequest 已统一提示，未发送文字保留。
+  } finally { sending.value = false }
 }
 
 // 把当前会话整理成 AI 服务认识的对话记录（mine = 我发的）
 function currentTranscript() {
   return messages.value
     .filter(m => m.content)
-    .map(m => ({ role: m.fromUserId === user.value.id ? 'mine' : 'peer', content: m.content }))
+    .slice(-60)
+    .map(m => ({ role: m.fromUserId === user.value.id ? 'mine' : 'peer', content: String(m.content).slice(0, 1000) }))
 }
 
 // A5-1 对话摘要：总结与卖家的长对话，抽价格/见面约定/待确认事项
@@ -252,13 +281,17 @@ onMounted(async () => {
   await loadConversations()
   await resolveFromQuery()
   // 轮询刷新，模拟实时对话（演示用，无需 WebSocket）
-  timer = setInterval(() => {
-    loadMessages()
-    loadConversations()
-  }, 4000)
+  timer = setInterval(async () => {
+    if (refreshing || loading.value || olderLoading.value || document.hidden) return
+    refreshing = true
+    try { await Promise.all([loadMessages({ quiet: true }), loadConversations()]) }
+    finally { refreshing = false }
+  }, 5000)
 })
 
 onUnmounted(() => {
+  alive = false
+  conversationRevision++
   if (timer) clearInterval(timer)
 })
 </script>
@@ -282,6 +315,7 @@ onUnmounted(() => {
           <div class="conv-sub">{{ c.peerName }}：{{ c.lastContent }}</div>
           <div class="conv-time">{{ formatTime(c.lastTime, 'short') }}</div>
         </div>
+        <PageNav :page="convPage" :size="CONV_SIZE" :count="conversations.length" @change="loadConversations" />
       </aside>
 
       <!-- 聊天窗口 -->
@@ -313,16 +347,17 @@ onUnmounted(() => {
           </div>
 
           <div class="chat-body" ref="bodyRef" v-loading="loading">
+            <el-button v-if="hasOlder" text :loading="olderLoading" style="align-self:center" @click="loadMessages({ older: true })">加载更早消息</el-button>
             <el-empty v-if="messages.length === 0" description="还没有消息，先打个招呼吧" :image-size="56" />
             <div v-for="m in messages" :key="m.id" class="msg-row" :class="{ mine: m.fromUserId === user.id }">
               <div class="msg-bubble">{{ m.content }}</div>
-              <div class="msg-time">{{ formatTime(m.createdAt, 'short') }}</div>
+              <div class="msg-time">{{ formatTime(m.createdAt, 'short') }} · #{{ m.id }}</div>
             </div>
           </div>
 
           <div class="chat-input">
-            <el-input v-model="input" placeholder="问一问成色、能不能便宜点…" @keyup.enter="sendMessage" />
-            <el-button type="primary" @click="sendMessage">发送</el-button>
+            <el-input v-model="input" maxlength="1000" placeholder="问一问成色、能不能便宜点…" @keyup.enter="sendMessage" />
+            <el-button type="primary" :loading="sending" @click="sendMessage">发送</el-button>
           </div>
         </template>
 

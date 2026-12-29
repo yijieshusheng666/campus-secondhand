@@ -1,0 +1,198 @@
+{
+  "checked_at_utc": "2026-12-29T04:56:13.048175+00:00",
+  "target": "http://127.0.0.1:35173",
+  "concurrent_clients": 100,
+  "requests_per_client": 3,
+  "authenticated_read_probes": true,
+  "scenarios": [
+    {
+      "name": "商品分页",
+      "path": "/api/goods?page=1&size=20",
+      "requests": 300,
+      "success": 300,
+      "failure": 0,
+      "success_rate": 100.0,
+      "status_counts": {
+        "200": 300
+      },
+      "success_avg_ms": 140.71,
+      "success_p50_ms": 144.7,
+      "success_p95_ms": 210.33,
+      "success_p99_ms": 228.78,
+      "all_p95_ms": 210.33,
+      "all_max_ms": 232.83,
+      "throughput_rps": 506.71,
+      "success_rps": 506.71,
+      "wall_seconds": 0.592,
+      "effective_average_inflight": 71.301
+    },
+    {
+      "name": "分类筛选",
+      "path": "/api/goods?page=1&size=20&category=%E7%94%B5%E5%AD%90%E4%BA%A7%E5%93%81",
+      "requests": 300,
+      "success": 300,
+      "failure": 0,
+      "success_rate": 100.0,
+      "status_counts": {
+        "200": 300
+      },
+      "success_avg_ms": 125.72,
+      "success_p50_ms": 137.33,
+      "success_p95_ms": 183.1,
+      "success_p99_ms": 190.65,
+      "all_p95_ms": 183.1,
+      "all_max_ms": 194.37,
+      "throughput_rps": 531.17,
+      "success_rps": 531.17,
+      "wall_seconds": 0.565,
+      "effective_average_inflight": 66.776
+    },
+    {
+      "name": "关键词搜索",
+      "path": "/api/goods?page=1&size=20&keyword=%E8%80%B3%E6%9C%BA",
+      "requests": 300,
+      "success": 300,
+      "failure": 0,
+      "success_rate": 100.0,
+      "status_counts": {
+        "200": 300
+      },
+      "success_avg_ms": 116.45,
+      "success_p50_ms": 124.88,
+      "success_p95_ms": 157.91,
+      "success_p99_ms": 164.91,
+      "all_p95_ms": 157.91,
+      "all_max_ms": 180.03,
+      "throughput_rps": 559.74,
+      "success_rps": 559.74,
+      "wall_seconds": 0.536,
+      "effective_average_inflight": 65.183
+    },
+    {
+      "name": "分类列表",
+      "path": "/api/categories",
+      "requests": 300,
+      "success": 300,
+      "failure": 0,
+      "success_rate": 100.0,
+      "status_counts": {
+        "200": 300
+      },
+      "success_avg_ms": 94.47,
+      "success_p50_ms": 101.65,
+      "success_p95_ms": 131.44,
+      "success_p99_ms": 141.46,
+      "all_p95_ms": 131.44,
+      "all_max_ms": 148.98,
+      "throughput_rps": 700.77,
+      "success_rps": 700.77,
+      "wall_seconds": 0.428,
+      "effective_average_inflight": 66.202
+    },
+    {
+      "name": "商品详情",
+      "path": "/api/goods/1",
+      "requests": 300,
+      "success": 300,
+      "failure": 0,
+      "success_rate": 100.0,
+      "status_counts": {
+        "200": 300
+      },
+      "success_avg_ms": 93.47,
+      "success_p50_ms": 99.68,
+      "success_p95_ms": 132.84,
+      "success_p99_ms": 142.48,
+      "all_p95_ms": 132.84,
+      "all_max_ms": 150.95,
+      "throughput_rps": 704.47,
+      "success_rps": 704.47,
+      "wall_seconds": 0.426,
+      "effective_average_inflight": 65.85
+    },
+    {
+      "name": "我的资料",
+      "path": "/api/auth/me",
+      "requests": 300,
+      "success": 300,
+      "failure": 0,
+      "success_rate": 100.0,
+      "status_counts": {
+        "200": 300
+      },
+      "success_avg_ms": 96.0,
+      "success_p50_ms": 104.1,
+      "success_p95_ms": 135.99,
+      "success_p99_ms": 142.38,
+      "all_p95_ms": 135.99,
+      "all_max_ms": 147.13,
+      "throughput_rps": 647.06,
+      "success_rps": 647.06,
+      "wall_seconds": 0.464,
+      "effective_average_inflight": 62.116
+    },
+    {
+      "name": "我的订单",
+      "path": "/api/orders?page=1&size=20&role=buyer",
+      "requests": 300,
+      "success": 300,
+      "failure": 0,
+      "success_rate": 100.0,
+      "status_counts": {
+        "200": 300
+      },
+      "success_avg_ms": 83.81,
+      "success_p50_ms": 90.93,
+      "success_p95_ms": 113.24,
+      "success_p99_ms": 117.25,
+      "all_p95_ms": 113.24,
+      "all_max_ms": 120.49,
+      "throughput_rps": 731.42,
+      "success_rps": 731.42,
+      "wall_seconds": 0.41,
+      "effective_average_inflight": 61.297
+    },
+    {
+      "name": "消息会话列表",
+      "path": "/api/messages/conversations?page=1&size=20",
+      "requests": 300,
+      "success": 300,
+      "failure": 0,
+      "success_rate": 100.0,
+      "status_counts": {
+        "200": 300
+      },
+      "success_avg_ms": 82.54,
+      "success_p50_ms": 88.21,
+      "success_p95_ms": 120.45,
+      "success_p99_ms": 125.69,
+      "all_p95_ms": 120.45,
+      "all_max_ms": 137.53,
+      "throughput_rps": 717.26,
+      "success_rps": 717.26,
+      "wall_seconds": 0.418,
+      "effective_average_inflight": 59.2
+    },
+    {
+      "name": "我的商品",
+      "path": "/api/goods/mine?page=1&size=20",
+      "requests": 300,
+      "success": 300,
+      "failure": 0,
+      "success_rate": 100.0,
+      "status_counts": {
+        "200": 300
+      },
+      "success_avg_ms": 87.24,
+      "success_p50_ms": 97.38,
+      "success_p95_ms": 128.09,
+      "success_p99_ms": 135.3,
+      "all_p95_ms": 128.09,
+      "all_max_ms": 143.81,
+      "throughput_rps": 636.26,
+      "success_rps": 636.26,
+      "wall_seconds": 0.472,
+      "effective_average_inflight": 55.506
+    }
+  ]
+}

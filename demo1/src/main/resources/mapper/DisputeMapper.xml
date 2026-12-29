@@ -11,17 +11,27 @@
         SELECT <include refid="cols"/> FROM disputes WHERE id = #{id}
     </select>
 
-    <select id="findByStatus" resultType="com.example.demo.entity.Dispute">
-        SELECT <include refid="cols"/> FROM disputes
-        WHERE status = #{status}
-        ORDER BY created_at DESC, id DESC
+    <select id="findByIdForUpdate" resultType="com.example.demo.entity.Dispute">
+      SELECT <include refid="cols"/> FROM disputes WHERE id=#{id} FOR UPDATE
     </select>
+    <select id="findStatusPage" resultType="com.example.demo.entity.Dispute">
+      SELECT <include refid="cols"/> FROM disputes WHERE status=#{status}
+      ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="findUserPage" resultType="com.example.demo.entity.Dispute">
+      SELECT <include refid="cols"/> FROM disputes WHERE initiator_id=#{userId} OR respondent_id=#{userId}
+      ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="countAdverseRulings" resultType="int">
+      SELECT COUNT(*) FROM disputes WHERE status='已处理' AND handled_at &gt;= DATE_SUB(NOW(), INTERVAL 365 DAY)
+      AND ((ruling='支持买家' AND respondent_id=#{userId}) OR (ruling='驳回买家' AND initiator_id=#{userId}))
+    </select>
+    <update id="updateRuling">
+      UPDATE disputes SET status=#{dispute.status},ruling=#{dispute.ruling},ruling_note=#{dispute.rulingNote},
+        handler_id=#{dispute.handlerId},handled_at=#{dispute.handledAt}
+      WHERE id=#{dispute.id} AND status=#{expected}
+    </update>
 
-    <select id="findByUserId" resultType="com.example.demo.entity.Dispute">
-        SELECT <include refid="cols"/> FROM disputes
-        WHERE initiator_id = #{userId} OR respondent_id = #{userId}
-        ORDER BY created_at DESC, id DESC
-    </select>
 
     <select id="countByOrderIdAndStatus" resultType="int">
         SELECT COUNT(*) FROM disputes WHERE order_id = #{orderId} AND status = #{status}

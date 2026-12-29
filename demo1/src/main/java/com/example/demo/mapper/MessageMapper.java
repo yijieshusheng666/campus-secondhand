@@ -1,22 +1,18 @@
 package com.example.demo.mapper;
 
 import java.util.List;
-
+import java.util.Map;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
-
 import com.example.demo.entity.Message;
 
 @Mapper
 public interface MessageMapper {
-
-    /** 某件商品下两个用户之间的完整对话（双向），按时间正序 */
-    List<Message> findConversation(@Param("goodsId") Long goodsId,
-                                   @Param("a") Long a,
-                                   @Param("b") Long b);
-
-    /** 我参与过的全部消息（我发出的 + 我收到的），按时间倒序 */
-    List<Message> findByUserId(@Param("userId") Long userId);
-
+    List<Message> findConversationPage(@Param("goodsId") Long goodsId,@Param("a") Long a,@Param("b") Long b,
+                                       @Param("beforeId") Long beforeId,@Param("limit") int limit);
+    int hasConversation(@Param("goodsId") Long goodsId,@Param("a") Long a,@Param("b") Long b);
+    int hasRelatedOrder(@Param("goodsId") Long goodsId,@Param("buyerId") Long buyerId,@Param("sellerId") Long sellerId);
+    List<Map<String,Object>> findConversations(@Param("userId") Long userId,@Param("limit") int limit,@Param("offset") long offset);
+    Message findEvidenceMessage(@Param("id") Long id,@Param("goodsId") Long goodsId,@Param("a") Long a,@Param("b") Long b);
     int insert(Message message);
 }

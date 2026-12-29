@@ -1,29 +1,30 @@
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import Literal
 
 from app import assist
 from app.llm import LLMUnavailable, llm
-from app.prompts import NEGOTIATE_QA, SUMMARY_QA, build_transcript
+from app.prompts import NEGOTIATE_QA, SUMMARY_QA, build_transcript, prompt_data
 
 router = APIRouter(prefix="/ai", tags=["assist"])
 
 
 class MessageItem(BaseModel):
-    role: str = "user"
-    content: str
+    role: Literal["mine", "peer", "user", "assistant", "buyer", "seller"] = "user"
+    content: str = Field(max_length=1000)
 
 
 class SummarizeRequest(BaseModel):
-    messages: list[MessageItem] = []
-    goodsTitle: str = ""
-    goodsPrice: float | None = None
+    messages: list[MessageItem] = Field(default_factory=list, max_length=100)
+    goodsTitle: str = Field(default="", max_length=200)
+    goodsPrice: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class NegotiateRequest(BaseModel):
-    goodsTitle: str = ""
-    goodsPrice: float | None = None
-    description: str = ""
-    tone: str = ""
+    goodsTitle: str = Field(default="", max_length=200)
+    goodsPrice: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    description: str = Field(default="", max_length=2000)
+    tone: str = Field(default="", max_length=100)
 
 
 @router.post("/summarize")
@@ -39,8 +40,8 @@ def summarize(req: SummarizeRequest):
                 if req.goodsTitle
                 else "未提供"
             )
-            prompt = SUMMARY_QA.format(goods=goods, transcript=build_transcript(messages))
-            return {**base, "summary": llm.generate(prompt), "mode": "api"}
+            prompt = SUMMARY_QA.format(goods=prompt_data(goods), transcript=prompt_data(build_transcript(messages)))
+            return {**base, "summary": llm.generate(prompt, purpose="summarize"), "mode": "api"}
         except LLMUnavailable:
             pass
 
@@ -53,11 +54,11 @@ def negotiate(req: NegotiateRequest):
     if llm.available():
         try:
             prompt = NEGOTIATE_QA.format(
-                goods=req.goodsTitle or "未提供",
+                goods=prompt_data(req.goodsTitle or "未提供"),
                 price=assist._fmt_price(req.goodsPrice) if req.goodsPrice else "未提供",
-                description=req.description or "无",
+                description=prompt_data(req.description or "无"),
             )
-            scripts = _parse_scripts(llm.generate(prompt))
+            scripts = _parse_scripts(llm.generate(prompt, purpose="negotiate"))
             if scripts:
                 return {"scripts": scripts, "mode": "api"}
         except LLMUnavailable:

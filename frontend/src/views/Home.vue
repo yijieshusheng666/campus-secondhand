@@ -8,6 +8,8 @@ import { categories as categoryList, loadCategories } from '../categories'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { categoryIcon } from '../icons'
 import { formatTime } from '../utils/format'
+import { useAddressBook } from '../composables/useAddressBook'
+import PageNav from '../components/PageNav.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -22,6 +24,10 @@ const goodsList = ref([])
 const activeCategory = ref('全部')
 const keyword = ref('')
 const loading = ref(false)
+const page = ref(1)
+const PAGE_SIZE = 24
+let searchSequence = 0
+const buying = ref(false)
 // 本次搜索实际走的链路：''（浏览）/ 'semantic'（语义召回）/ 'keyword'（关键词兜底）
 const searchMode = ref('')
 
@@ -35,18 +41,21 @@ const sellerInfo = ref(null)
 const buyVisible = ref(false)
 const buyGoods = ref(null)
 const buyForm = ref({ receiver: '', phone: '', address: '' })
-const addresses = ref([])
+const addresses = useAddressBook()
 const selectedAddress = ref(null)
 
 
 // —— B3 商品评价：详情页展示这件宝贝收到的评分与评价 ——
 const EMPTY_REVIEW_SUMMARY = { count: 0, avgScore: 0, fromBuyers: 0, fromSellers: 0 }
 const goodsReviews = ref({ summary: { ...EMPTY_REVIEW_SUMMARY }, data: [] })
+const detailReviewPage = ref(1), DETAIL_REVIEW_SIZE = 20
 
-async function loadGoodsReviews(goodsId) {
+async function loadGoodsReviews(goodsId, next = 1) {
+  detailReviewPage.value = next
   try {
     // silent：拿不到评价不影响详情展示，不该为此弹一条错误提示
-    const { data } = await api.get(`/reviews/goods/${goodsId}`, { silent: true })
+    const { data } = await api.get(`/reviews/goods/${goodsId}`, { params: { page: next, size: DETAIL_REVIEW_SIZE }, silent: true })
+    if (detailGoods.value?.id !== goodsId) return
     goodsReviews.value = {
       summary: data.summary || { ...EMPTY_REVIEW_SUMMARY },
       data: data.data || []
@@ -56,70 +65,68 @@ async function loadGoodsReviews(goodsId) {
   }
 }
 
-async function loadGoods() {
+async function loadGoods(next = 1, sequence = ++searchSequence) {
+  if (typeof next !== 'number') next = 1
+  page.value = next
   loading.value = true
   try {
-    const params = {}
+    const params = { page: next, size: PAGE_SIZE }
     if (activeCategory.value !== '全部') params.category = activeCategory.value
     if (keyword.value.trim()) params.keyword = keyword.value.trim()
-    // silent：下面 catch 里已经有更具体的中文提示，不 silent 会弹两次
     const { data } = await api.get('/goods', { params, silent: true })
-    goodsList.value = data
-  } catch (e) {
-    ElMessage.error('宝贝加载失败，请检查后端服务')
+    if (sequence === searchSequence) goodsList.value = Array.isArray(data) ? data : []
+  } catch {
+    if (sequence === searchSequence) {
+      goodsList.value = []
+      ElMessage.error('宝贝加载失败，请稍后重试')
+    }
   } finally {
-    loading.value = false
+    if (sequence === searchSequence) loading.value = false
   }
 }
 
 function selectCategory(cate) {
   activeCategory.value = cate
-  // 已有搜索词时按新分类重搜，否则只是切换浏览
-  if (keyword.value.trim()) {
-    doSearch()
-  } else {
-    searchMode.value = ''
-    loadGoods()
-  }
+  doSearch()
 }
 
-/**
- * 搜索：语义优先，关键词兜底。
- * 语义召回走 /api/ai/search（AI 侧只负责按意思找，价格/分类/在售由后端过滤），
- * AI 服务不可用或召回为空时，自动退回原来的关键词匹配，保证搜索永远可用。
- */
 async function doSearch() {
   const kw = keyword.value.trim()
-  if (!kw) {
-    searchMode.value = ''
-    return loadGoods()
-  }
-
+  const sequence = ++searchSequence
+  page.value = 1
+  searchMode.value = ''
+  if (!kw) return loadGoods(1, sequence)
   loading.value = true
-  let semanticHits = null
   try {
     const params = { keyword: kw, topK: 12 }
     if (activeCategory.value !== '全部') params.category = activeCategory.value
-    // silent：AI 服务不可用时本来就要静默回退关键词检索，
-    // 不 silent 的话每次回退都会弹一条「操作失败」，而功能其实正常
     const { data } = await api.get('/ai/search', { params, silent: true })
-    if (data.success && data.semantic && data.data.length > 0) {
-      semanticHits = data.data
+    if (sequence !== searchSequence) return
+    if (data.success && data.semantic && Array.isArray(data.data) && data.data.length) {
+      goodsList.value = data.data
+      const mode = data.embeddingMode || data.mode
+      searchMode.value = mode === 'vector' ? 'vector' : mode === 'tfidf' ? 'tfidf' : 'ai'
+      loading.value = false
+      return
     }
-  } catch (e) {
-    // AI 服务不可用：静默回退关键词
-  }
-
-  if (semanticHits) {
-    goodsList.value = semanticHits
-    searchMode.value = 'semantic'
-    loading.value = false
-    return
-  }
-
-  await loadGoods()
+  } catch { /* Bounded local keyword search, never label it as semantic. */ }
+  if (sequence !== searchSequence) return
   searchMode.value = 'keyword'
+  await loadGoods(1, sequence)
 }
+
+function keywordOnly() {
+  searchMode.value = 'keyword'
+  loadGoods(1)
+}
+
+const searchLabel = computed(() => ({
+  vector: '语义向量检索 · 推荐候选',
+  tfidf: 'TF-IDF 检索 · 词项候选',
+  ai: 'AI 检索候选（未报告检索模式）',
+  keyword: '关键词匹配'
+})[searchMode.value] || '')
+const candidateMode = computed(() => ['vector', 'tfidf', 'ai'].includes(searchMode.value))
 
 async function showDetail(goods) {
   detailGoods.value = goods
@@ -129,6 +136,7 @@ async function showDetail(goods) {
   goodsReviews.value = { summary: { ...EMPTY_REVIEW_SUMMARY }, data: [] }
   try {
     const { data } = await request.get(`/users/${goods.userId}`)
+    if (detailGoods.value?.id !== goods.id) return
     sellerName.value = data.username
     // B1/B3：卖家实名标识与信用分（接口只返回脱敏姓名）
     sellerInfo.value = data
@@ -164,13 +172,13 @@ function openBuy(goods) {
   const user = useCurrentUser()
   if (!user.value) {
     ElMessage.warning('请先登录')
-    setTimeout(() => router.push('/login'), 800)
+    router.push('/login')
     return
   }
+  if (!goods || goods.status !== '在售' || goods.userId === user.value.id) { ElMessage.warning('当前商品不可购买'); return }
   buyGoods.value = goods
   selectedAddress.value = null
   buyForm.value = { receiver: '', phone: '', address: '' }
-  addresses.value = JSON.parse(localStorage.getItem('addressList') || '[]')
   buyVisible.value = true
 }
 
@@ -180,10 +188,12 @@ function chooseAddress(idx) {
 
 async function confirmOrder() {
   const user = useCurrentUser()
+  if (!user.value || buying.value || !buyGoods.value) return
   let receiver, phone, address
 
   if (selectedAddress.value !== null) {
     const addr = addresses.value[selectedAddress.value]
+    if (!addr) { selectedAddress.value = null; return }
     receiver = addr.receiver
     phone = addr.phone
     address = addr.address
@@ -197,24 +207,24 @@ async function confirmOrder() {
     }
   }
 
+  buying.value = true
   try {
     const { data } = await api.post('/orders', {
       goodsId: buyGoods.value.id,
-      buyerId: user.value.id,
       receiver,
       phone,
       address
     })
     if (data.success) {
-      ElMessage.success({ message: data.message || '下单成功，去「我的订单」完成付款', duration: 2500 })
+      ElMessage.success({ message: data.message || '下单成功，请在30分钟内模拟付款（无真实资金交易）', duration: 2500 })
       buyVisible.value = false
-      loadGoods()
+      doSearch()
     } else {
       ElMessage.error(data.message || '下单失败')
     }
   } catch (e) {
-    // useApiRequest 已统一提示（或当前是 request.* 直调，由后端 message 自动展示）
-  }
+    // useApiRequest 已统一提示。
+  } finally { buying.value = false }
 }
 
 onMounted(async () => {
@@ -266,9 +276,10 @@ async function openFromQuery() {
     <!-- 搜索链路提示：让"这次是怎么找到的"可见 -->
     <div v-if="keyword.trim() && searchMode" class="search-mode">
       <span class="sm-tag" :class="searchMode">
-        {{ searchMode === 'semantic' ? '🤖 语义匹配 · 按意思找货' : '🔤 关键词匹配' }}
+        {{ searchLabel }}
       </span>
-      <span class="sm-count">共 {{ goodsList.length }} 件</span>
+      <span class="sm-count">本页 {{ goodsList.length }} 件</span>
+      <el-button v-if="candidateMode" text type="primary" @click="keywordOnly">查看全部关键词匹配</el-button>
     </div>
 
     <!-- 宝贝卡片流 -->
@@ -295,6 +306,7 @@ async function openFromQuery() {
         </div>
       </div>
     </div>
+    <PageNav v-if="!candidateMode" :page="page" :size="PAGE_SIZE" :count="goodsList.length" :loading="loading" @change="loadGoods" />
   </div>
 
   <!-- 宝贝详情 -->
@@ -344,6 +356,7 @@ async function openFromQuery() {
               <div class="rv-time">{{ formatTime(r.createdAt, 'minute') }}</div>
             </div>
 
+            <PageNav :page="detailReviewPage" :size="DETAIL_REVIEW_SIZE" :count="goodsReviews.data.length" @change="p => loadGoodsReviews(detailGoods.id, p)" />
             <div class="rv-foot">
               <span v-if="goodsReviews.summary.count" class="rv-stat">
                 买家评价 {{ goodsReviews.summary.fromBuyers }} 条 ·
@@ -360,7 +373,7 @@ async function openFromQuery() {
     <template #footer>
       <el-button round @click="detailVisible = false">关闭</el-button>
       <el-button round @click="contactSeller(detailGoods)">联系卖家</el-button>
-      <el-button type="primary" round @click="buyFromDetail">我想要</el-button>
+      <el-button type="primary" round :disabled="detailGoods?.status !== '在售'" @click="buyFromDetail">我想要</el-button>
     </template>
   </el-dialog>
 
@@ -385,11 +398,12 @@ async function openFromQuery() {
     <h4 class="block-title">或输入新地址</h4>
     <el-input v-model="buyForm.receiver" placeholder="收货人" style="margin-bottom: 10px" />
     <el-input v-model="buyForm.phone" placeholder="联系电话" style="margin-bottom: 10px" />
-    <el-input v-model="buyForm.address" type="textarea" placeholder="详细地址" />
+    <el-input v-model="buyForm.address" type="textarea" placeholder="详细地址" maxlength="255" />
+    <el-alert title="此处仅创建待模拟付款订单，30分钟内未操作将自动取消，不发生真实资金交易。" type="info" :closable="false" show-icon style="margin-top:12px" />
 
     <template #footer>
       <el-button round @click="buyVisible = false">取消</el-button>
-      <el-button type="primary" round @click="confirmOrder">确认付款</el-button>
+      <el-button type="primary" round :loading="buying" @click="confirmOrder">确认下单（模拟）</el-button>
     </template>
   </el-dialog>
 </template>

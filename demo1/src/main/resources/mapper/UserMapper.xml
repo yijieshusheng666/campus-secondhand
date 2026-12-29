@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.example.demo.mapper.UserMapper">
-
     <resultMap id="userMap" type="com.example.demo.entity.User">
         <id property="id" column="id"/>
         <result property="username" column="username"/>
@@ -14,71 +13,72 @@
         <result property="avatar" column="avatar"/>
         <result property="enabled" column="enabled"/>
         <result property="createdAt" column="created_at"/>
+        <result property="verificationStatus" column="verification_status"/>
+        <result property="verificationSubmittedAt" column="verification_submitted_at"/>
+        <result property="verificationReviewedAt" column="verification_reviewed_at"/>
+        <result property="verificationReviewedBy" column="verification_reviewed_by"/>
+        <result property="verificationEvidence" column="verification_evidence"/>
+        <result property="mustChangePassword" column="must_change_password"/>
     </resultMap>
-
     <sql id="cols">
-        id, username, stuid, password, real_name, verified, verified_at, role, avatar, enabled, created_at
+        id,username,stuid,password,real_name,verified,verified_at,role,avatar,enabled,created_at,
+        verification_status,verification_submitted_at,verification_reviewed_by,verification_reviewed_at,verification_evidence,must_change_password
     </sql>
-
-    <select id="findById" resultMap="userMap">
-        SELECT <include refid="cols"/> FROM users WHERE id = #{id}
-    </select>
-
-    <select id="findByStuid" resultMap="userMap">
-        SELECT <include refid="cols"/> FROM users WHERE stuid = #{stuid} LIMIT 1
-    </select>
-
-    <select id="findAll" resultMap="userMap">
-        SELECT <include refid="cols"/> FROM users ORDER BY id DESC
-    </select>
-
-    <select id="search" resultMap="userMap">
-        SELECT <include refid="cols"/> FROM users
+    <sql id="searchWhere">
         <where>
             <if test="kw != null and kw != ''">
                 AND (LOWER(username) LIKE CONCAT('%', LOWER(#{kw}), '%')
-                OR LOWER(IFNULL(stuid, '')) LIKE CONCAT('%', LOWER(#{kw}), '%'))
+                OR LOWER(IFNULL(stuid,'')) LIKE CONCAT('%', LOWER(#{kw}), '%'))
             </if>
-            <if test="role != null and role != ''">
-                AND role = #{role}
-            </if>
-            <if test="verified != null">
-                AND verified = #{verified}
-            </if>
+            <if test="role != null and role != ''">AND role=#{role}</if>
+            <if test="verified != null">AND verified=#{verified}</if>
         </where>
-        ORDER BY id DESC
-        LIMIT #{limit}
+    </sql>
+    <select id="findById" resultMap="userMap">
+        SELECT <include refid="cols"/> FROM users WHERE id=#{id}
     </select>
-
+    <select id="findByIdForUpdate" resultMap="userMap">
+        SELECT <include refid="cols"/> FROM users WHERE id=#{id} FOR UPDATE
+    </select>
+    <select id="findByStuid" resultMap="userMap">
+        SELECT <include refid="cols"/> FROM users WHERE stuid=#{stuid} LIMIT 1
+    </select>
+    <select id="findByStuidForUpdate" resultMap="userMap">
+        SELECT <include refid="cols"/> FROM users WHERE stuid=#{stuid} FOR UPDATE
+    </select>
+    <select id="findAll" resultMap="userMap">
+        SELECT <include refid="cols"/> FROM users ORDER BY id DESC
+    </select>
+    <select id="searchPage" resultMap="userMap">
+        SELECT <include refid="cols"/> FROM users <include refid="searchWhere"/>
+        ORDER BY id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="countSearch" resultType="long">
+        SELECT COUNT(*) FROM users <include refid="searchWhere"/>
+    </select>
     <insert id="insert" parameterType="com.example.demo.entity.User" useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO users (username, stuid, password, real_name, verified, verified_at, role, avatar, enabled, created_at)
-        VALUES (#{username}, #{stuid}, #{password}, #{realName}, #{verified}, #{verifiedAt},
-                #{role}, #{avatar}, #{enabled}, #{createdAt})
+        INSERT INTO users (username,stuid,password,real_name,verified,verified_at,role,avatar,enabled,created_at,
+                           verification_status,must_change_password)
+        VALUES (#{username},#{stuid},#{password},#{realName},#{verified},#{verifiedAt},#{role},
+                #{avatar},#{enabled},#{createdAt},#{verificationStatus},#{mustChangePassword})
     </insert>
-
-    <update id="update" parameterType="com.example.demo.entity.User">
-        UPDATE users
-        SET username = #{username},
-            stuid = #{stuid},
-            password = #{password},
-            real_name = #{realName},
-            verified = #{verified},
-            verified_at = #{verifiedAt},
-            role = #{role},
-            avatar = #{avatar},
-            enabled = #{enabled}
-        WHERE id = #{id}
+    <update id="updateProfile">UPDATE users SET username=#{username}, avatar=#{avatar} WHERE id=#{id}</update>
+    <update id="updatePassword">UPDATE users SET password=#{password},must_change_password=#{mustChangePassword} WHERE id=#{id}</update>
+    <update id="updateRole">UPDATE users SET role=#{role} WHERE id=#{id}</update>
+    <update id="updateEnabled">UPDATE users SET enabled=#{enabled} WHERE id=#{id}</update>
+    <update id="submitVerification">
+        UPDATE users SET real_name=#{realName}, verified=FALSE, verified_at=NULL,
+        verification_status='PENDING',verification_submitted_at=#{submittedAt},
+        verification_reviewed_by=NULL,verification_reviewed_at=NULL,verification_evidence=NULL
+        WHERE id=#{id} AND verification_status IN ('NONE','REJECTED')
     </update>
-
-    <select id="countAll" resultType="long">
-        SELECT COUNT(*) FROM users
-    </select>
-
-    <select id="countVerified" resultType="long">
-        SELECT COUNT(*) FROM users WHERE verified = TRUE
-    </select>
-
-    <select id="countAdmins" resultType="long">
-        SELECT COUNT(*) FROM users WHERE role = 'admin'
-    </select>
+    <update id="reviewVerification">
+        UPDATE users SET verified=#{verified}, verified_at=#{verifiedAt},verification_status=#{status},
+        verification_reviewed_by=#{reviewedBy},verification_reviewed_at=NOW(6),verification_evidence=#{evidence}
+        WHERE id=#{id} AND verification_status='PENDING'
+    </update>
+    <select id="countAll" resultType="long">SELECT COUNT(*) FROM users</select>
+    <select id="countVerified" resultType="long">SELECT COUNT(*) FROM users WHERE verified=TRUE AND verification_status='APPROVED'</select>
+    <select id="countAdmins" resultType="long">SELECT COUNT(*) FROM users WHERE role='admin'</select>
+    <select id="lockActiveAdminIds" resultType="long">SELECT id FROM users WHERE role='admin' AND enabled=TRUE ORDER BY id FOR UPDATE</select>
 </mapper>

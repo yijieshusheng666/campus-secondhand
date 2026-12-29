@@ -230,6 +230,10 @@ class HybridRetriever:
             # 两路都没证据的条目直接丢弃，别把 0 分的凑数条目返给前端
             if bm25_score <= 0 and vec_score <= settings.vec_min_score:
                 continue
+            if not use_vector_ramp and bm25_score <= 0:
+                # Hashed term-count vectors can collide. Without real lexical overlap,
+                # a hash bucket match is not evidence for a grounded KB answer.
+                continue
             if use_vector_ramp:
                 # 向量模式：用绝对余弦算置信度（见 vector_confidence 的说明）
                 confidence = vector_confidence(vec_score, bm25_score)
@@ -272,7 +276,7 @@ class HybridRetriever:
             kw = "、".join(hit.bm25_hits[:4])
             parts.append(f"关键词命中「{kw}」" if kw else "关键词通道召回")
         if hit.vec_rank:
-            parts.append(f"语义相似 {hit.vec_score:.2f}")
+            parts.append(f"{'语义相似' if embedder.mode() == 'vector' else '哈希词频相似'} {hit.vec_score:.2f}")
         if not parts:
             parts.append("RRF 融合进入")
         return " ｜ ".join(parts) + f" ｜ 置信度 {hit.confidence:.2f}"

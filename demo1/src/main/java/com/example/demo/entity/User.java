@@ -11,14 +11,38 @@ public class User {
     private Long id;
 
     private String username;
+    @JsonIgnore
     private String stuid;
     @JsonIgnore
     private String password;
 
     // B1 学号实名：真实姓名 + 认证状态（老数据为 null，按未认证处理）
+    @JsonIgnore
     private String realName;
     private Boolean verified;
     private LocalDateTime verifiedAt;
+    private String verificationStatus = "NONE";
+    private LocalDateTime verificationSubmittedAt;
+    @JsonIgnore
+    private Long verificationReviewedBy;
+    private LocalDateTime verificationReviewedAt;
+    @JsonIgnore
+    private String verificationEvidence;
+    private boolean mustChangePassword;
+
+    public String getVerificationStatus() { return verificationStatus == null ? "NONE" : verificationStatus; }
+    public void setVerificationStatus(String value) { this.verificationStatus=value; }
+    public LocalDateTime getVerificationSubmittedAt() { return verificationSubmittedAt; }
+    public void setVerificationSubmittedAt(LocalDateTime value) { this.verificationSubmittedAt=value; }
+    public LocalDateTime getVerificationReviewedAt() { return verificationReviewedAt; }
+    public void setVerificationReviewedAt(LocalDateTime value) { this.verificationReviewedAt=value; }
+    public Long getVerificationReviewedBy() { return verificationReviewedBy; }
+    public void setVerificationReviewedBy(Long value) { this.verificationReviewedBy=value; }
+    public String getVerificationEvidence() { return verificationEvidence; }
+    public void setVerificationEvidence(String value) { this.verificationEvidence=value; }
+    public boolean getMustChangePassword() { return mustChangePassword; }
+    public void setMustChangePassword(boolean value) { this.mustChangePassword=value; }
+
 
     // B4 纠纷仲裁：只有 role = admin 的账号可以进入管理端
     private String role;
@@ -72,7 +96,7 @@ public class User {
     }
 
     public Boolean getVerified() {
-        return verified;
+        return Boolean.TRUE.equals(verified) && "APPROVED".equals(getVerificationStatus());
     }
 
     public void setVerified(Boolean verified) {
@@ -107,11 +131,11 @@ public class User {
 
     /** 老数据 enabled 为 null，按启用处理。 */
     public Boolean getEnabled() {
-        return enabled == null || enabled;
+        return Boolean.TRUE.equals(enabled);
     }
 
     public void setEnabled(Boolean enabled) {
-        this.enabled = enabled == null || enabled;
+        this.enabled = Boolean.TRUE.equals(enabled);
     }
 
     public boolean isAdmin() {

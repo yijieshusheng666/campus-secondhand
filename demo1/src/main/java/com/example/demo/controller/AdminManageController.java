@@ -24,7 +24,11 @@ import com.example.demo.mapper.GoodsAuditLogMapper;
 import com.example.demo.mapper.GoodsMapper;
 import com.example.demo.mapper.OrderMapper;
 import com.example.demo.mapper.UserMapper;
-import com.example.demo.service.AiClient;
+import com.example.demo.service.GoodsIndexSync;
+import com.example.demo.service.OrderLifecycle;
+import com.example.demo.auth.PasswordPolicy;
+import com.example.demo.mapper.AuthSessionMapper;
+import com.example.demo.mapper.IdentityVerificationAuditMapper;
 import com.example.demo.service.OrderStateMachine;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
@@ -38,7 +42,7 @@ import com.example.demo.web.RequestUtils;
 public class AdminManageController {
 
     /** 管理员重置密码后的默认口令 */
-    private static final String DEFAULT_PASSWORD = "123456";
+    // Password resets require an explicit new strong credential; no default.
 
     @Autowired
     private GoodsMapper goodsMapper;
@@ -53,7 +57,10 @@ public class AdminManageController {
     private OrderMapper orderMapper;
 
     @Autowired
-    private AiClient aiClient;
+    private GoodsIndexSync index;
+    @Autowired private OrderLifecycle lifecycle;
+    @Autowired private AuthSessionMapper sessions;
+    @Autowired private IdentityVerificationAuditMapper verificationAudit;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -66,15 +73,19 @@ public class AdminManageController {
     @PutMapping("/goods/{id}/audit")
     @Transactional
     public ResponseEntity<?> auditGoods(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        if (!activeAdminLocked()) return forbidden();
+        goodsMapper.lockById(id);
         Goods goods = goodsMapper.findById(id);
         if (goods == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("商品不存在"));
         }
+        if (AuthContext.requireUserId().equals(goods.getUserId())) return ResponseEntity.status(403).body(ApiResponses.fail("不能审核自己发布的商品"));
         if (!Goods.STATUS_PENDING.equals(goods.getStatus())) {
             return ResponseEntity.badRequest().body(ApiResponses.fail(
                     "只能审核「" + Goods.STATUS_PENDING + "」状态的商品，当前状态是「" + goods.getStatus() + "」"));
         }
 
+        if (!(body.get("approved") instanceof Boolean)) return ResponseEntity.badRequest().body(ApiResponses.fail("请选择审核结论"));
         boolean approved = boolOf(body.get("approved"));
         String reason = RequestUtils.textOf(body, "reason");
         if (!approved && reason.isEmpty()) {
@@ -96,10 +107,7 @@ public class AdminManageController {
         log.setCreatedAt(LocalDateTime.now());
         auditLogMapper.insert(log);
 
-        if (approved) {
-            // 审核通过才进向量索引，待审核 / 未通过商品不会被语义检索命中
-            aiClient.indexGoods(goods.getId(), AiController.buildIndexText(goods));
-        }
+        index.enqueue(id);
 
         Map<String, Object> extras = new LinkedHashMap<>();
         extras.put("status", goods.getStatus());
@@ -113,6 +121,7 @@ public class AdminManageController {
     @PutMapping("/users/{id}/role")
     @Transactional
     public ResponseEntity<?> changeRole(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        if (!activeAdminLocked()) return forbidden();
         String role = RequestUtils.textOf(body, "role");
         if (!"user".equals(role) && !"admin".equals(role)) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("角色只能是 user 或 admin"));
@@ -120,12 +129,12 @@ public class AdminManageController {
         if (id.equals(AuthContext.requireUserId())) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("不能修改自己的角色"));
         }
-        User user = userMapper.findById(id);
+        User user = userMapper.findByIdForUpdate(id);
         if (user == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("用户不存在"));
         }
-        user.setRole(role);
-        userMapper.update(user);
+        userMapper.updateRole(id,role);
+        sessions.deleteByUserId(id);
         return ResponseEntity.ok(ApiResponses.ok(
                 "admin".equals(role) ? "已设为管理员" : "已设为普通用户"));
     }
@@ -134,30 +143,54 @@ public class AdminManageController {
     @PutMapping("/users/{id}/status")
     @Transactional
     public ResponseEntity<?> changeEnabled(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        if (!activeAdminLocked()) return forbidden();
         if (id.equals(AuthContext.requireUserId())) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("不能禁用当前登录的管理员账号"));
         }
-        User user = userMapper.findById(id);
+        User user = userMapper.findByIdForUpdate(id);
         if (user == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("用户不存在"));
         }
-        boolean enabled = boolOf(body.get("enabled"));
-        user.setEnabled(enabled);
-        userMapper.update(user);
+        if (!(body.get("enabled") instanceof Boolean)) return ResponseEntity.badRequest().body(ApiResponses.fail("请选择账号状态"));
+        boolean enabled=boolOf(body.get("enabled"));
+        userMapper.updateEnabled(id,enabled);
+        sessions.deleteByUserId(id);
         return ResponseEntity.ok(ApiResponses.ok(enabled ? "账号已启用" : "账号已禁用"));
     }
 
-    /** 重置密码为默认口令 123456。 */
+    /** Temporary strong password; must be changed after first login. */
     @PostMapping("/users/{id}/reset-password")
     @Transactional
-    public ResponseEntity<?> resetPassword(@PathVariable Long id) {
-        User user = userMapper.findById(id);
+    public ResponseEntity<?> resetPassword(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        if (!activeAdminLocked()) return forbidden();
+        User user = userMapper.findByIdForUpdate(id);
         if (user == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("用户不存在"));
         }
-        user.setPassword(passwordEncoder.encode(DEFAULT_PASSWORD));
-        userMapper.update(user);
-        return ResponseEntity.ok(ApiResponses.ok("密码已重置为 " + DEFAULT_PASSWORD));
+        String password=body.get("password") instanceof String p?p:"";
+        if (!PasswordPolicy.isStrong(password)) return ResponseEntity.badRequest().body(ApiResponses.fail("请使用强临时密码"));
+        userMapper.updatePassword(id,passwordEncoder.encode(password),true);
+        sessions.deleteByUserId(id);
+        return ResponseEntity.ok(ApiResponses.ok("密码已重置，旧登录令牌已失效，首次登录须修改密码"));
+    }
+
+    /** Only approve after independently verifying official school records; record the actor. */
+    @PutMapping("/users/{id}/verification")
+    @Transactional
+    public ResponseEntity<?> verifyIdentity(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        if (!activeAdminLocked()) return forbidden();
+        User user = userMapper.findByIdForUpdate(id);
+        String evidence = RequestUtils.textOf(body, "evidenceReference");
+        if (id.equals(AuthContext.requireUserId())) return ResponseEntity.badRequest().body(ApiResponses.fail("不能审批自己的实名申请"));
+        if (user == null || user.getRealName() == null || !"PENDING".equals(user.getVerificationStatus()) || evidence.isBlank() || evidence.length() > 200)
+            return ResponseEntity.badRequest().body(ApiResponses.fail("需先核对学校权威记录并填写证据编号"));
+        if (!(body.get("approved") instanceof Boolean)) return ResponseEntity.badRequest().body(ApiResponses.fail("请选择审核结论"));
+        boolean approved = boolOf(body.get("approved"));
+        LocalDateTime now=LocalDateTime.now();
+        if(userMapper.reviewVerification(id,approved,approved?"APPROVED":"REJECTED",AuthContext.requireUserId(),evidence,approved?now:null)!=1)
+            return ResponseEntity.status(409).body(ApiResponses.fail("实名申请状态已变化"));
+        if(verificationAudit.append(id,AuthContext.requireUserId(),approved,evidence,now)!=1)throw new IllegalStateException("Verification audit failed");
+        return ResponseEntity.ok(ApiResponses.ok(approved ? "人工认证通过" : "未通过认证"));
     }
 
     // ---- 订单管理 ----
@@ -166,7 +199,8 @@ public class AdminManageController {
     @PutMapping("/orders/{id}/close")
     @Transactional
     public ResponseEntity<?> closeOrder(@PathVariable Long id) {
-        Order order = orderMapper.findById(id);
+        if (!activeAdminLocked()) return forbidden();
+        Order order = orderMapper.findByIdForUpdate(id);
         if (order == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("订单不存在"));
         }
@@ -178,18 +212,17 @@ public class AdminManageController {
             return ResponseEntity.badRequest().body(ApiResponses.fail("当前状态不允许关闭订单"));
         }
 
-        order.setStatus(OrderStateMachine.CANCELLED);
-        order.setEscrowStatus(OrderStateMachine.escrowOf(OrderStateMachine.CANCELLED));
-        orderMapper.update(order);
-
-        Goods goods = order.getGoodsId() == null ? null : goodsMapper.findById(order.getGoodsId());
-        if (goods != null && Goods.STATUS_SOLD.equals(goods.getStatus())) {
-            goods.setStatus(Goods.STATUS_ON_SALE);
-            goodsMapper.update(goods);
-        }
+        lifecycle.transitionLocked(order,OrderStateMachine.CANCELLED,AuthContext.requireUserId(),"管理员关闭待付款订单");
         return ResponseEntity.ok(ApiResponses.ok("订单已关闭，商品已重新上架"));
     }
 
+    /** Lock the enabled admin set in deterministic order; an already-demoted actor cannot race another admin. */
+    private boolean activeAdminLocked() {
+        return AuthContext.isAdmin() && userMapper.lockActiveAdminIds().contains(AuthContext.requireUserId());
+    }
+    private ResponseEntity<?> forbidden() {
+        return ResponseEntity.status(403).body(ApiResponses.fail("需要有效管理员权限"));
+    }
     private boolean boolOf(Object raw) {
         if (raw instanceof Boolean b) {
             return b;

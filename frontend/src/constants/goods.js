@@ -19,7 +19,7 @@ export const CATEGORIES = [
 export const CATEGORY_NAMES = CATEGORIES.map(c => c.name)
 
 /** 商品状态枚举：发布/编辑 → 待审核 → 在售 / 未通过；在售 ↔ 已下架；下单后 → 已售 */
-export const GOODS_STATUSES = ['待审核', '在售', '已下架', '已售', '未通过']
+export const GOODS_STATUSES = ['待审核', '在售', '已下架', '已预订', '已售', '未通过']
 
 /** 商品状态 → el-tag type */
 export const GOODS_STATUS_TAG = {
@@ -27,5 +27,6 @@ export const GOODS_STATUS_TAG = {
   '在售': 'success',
   '已下架': 'info',
   '已售': 'info',
+  '已预订': 'warning',
   '未通过': 'danger'
 }

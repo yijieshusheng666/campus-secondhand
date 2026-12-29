@@ -6,8 +6,10 @@
 
 import logging
 
-from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Header
+from pydantic import BaseModel, Field, ConfigDict
+from typing import Literal
+from app.personal import is_personal_question, answer_personal
 
 from app.config import settings
 from app.deps import knowledge
@@ -21,6 +23,7 @@ from app.prompts import (
     build_structured_answer,
     pick_fuzzy_hint,
     pick_safety_tip,
+    prompt_data,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,16 +42,19 @@ MAX_HISTORY_ITEM_LEN = 500
 
 
 class HistoryItem(BaseModel):
-    role: str = "user"
+    role: Literal["user", "assistant"] = "user"
     content: str = Field(default="", max_length=MAX_HISTORY_ITEM_LEN)
 
 
 class ChatRequest(BaseModel):
     # 检索结果会被拼进 prompt，用户输入又会进检索，二者没有隔离手段，
     # 长度上限是这里唯一能稳稳兜住的防线（见 prompts.build_context 的说明）。
+    model_config = ConfigDict(populate_by_name=True)
     question: str = Field(max_length=MAX_QUESTION_LEN)
-    history: list[HistoryItem] = Field(default=[], max_length=MAX_HISTORY_ITEMS)
-    top_k: int | None = Field(default=None, ge=1, le=50)
+    personal_context: str = Field(default="", alias="personalContext", max_length=8000)
+    personal_request: bool = Field(default=False, alias="personalRequest")
+    history: list[HistoryItem] = Field(default_factory=list, max_length=MAX_HISTORY_ITEMS)
+    top_k: int | None = Field(default=None, ge=1, le=20)
 
 
 def _sources(hits) -> list[dict]:
@@ -79,12 +85,13 @@ def _compose(question: str, hits, trace, trace_id: str, top_k: int, history=None
                     hits[0].confidence if hits else 0, settings.refuse_threshold)
         answer, mode = REFUSAL_ANSWER, "refused"
     else:
+        hits = [hit for hit in hits if hit.confidence >= settings.refuse_threshold]
         try:
             answer = llm.generate(RAG_QA.format(
-                context=build_context(hits[:top_k]), question=question,
+                context=build_context(hits[:top_k]), question=prompt_data(question),
                 history=build_history_block(history)))
             mode = "api"
-        except LLMUnavailable:
+        except Exception:
             answer = build_structured_answer(hits[:top_k])
             mode = "extractive"
 
@@ -112,12 +119,15 @@ def _compose(question: str, hits, trace, trace_id: str, top_k: int, history=None
     rewritten = trace.get("normalized")
     if rewritten and rewritten != question:
         result["rewrittenQuery"] = rewritten
-    record_event("chat", question, refused, hits, mode)
+    try:
+        record_event("chat", question, refused, hits, mode)
+    except Exception as exc:
+        logger.warning("Telemetry unavailable: %s", type(exc).__name__)
     return result
 
 
 @router.post("/chat")
-def chat(req: ChatRequest):
+def chat(req: ChatRequest, x_operator: str | None = Header(None, alias="X-Operator")):
     question = (req.question or "").strip()
     if not question:
         return {"answer": EMPTY_ANSWER, "mode": "empty", "refused": False,
@@ -125,11 +135,13 @@ def chat(req: ChatRequest):
 
     history = [h.model_dump() for h in (req.history or [])][-settings.history_turns * 2:]
     top_k = req.top_k or settings.max_hits
+    if req.personal_request or req.personal_context or is_personal_question(question, history):
+        result = answer_personal(question, req.personal_context, bool(x_operator and x_operator.isascii() and x_operator.isdigit() and len(x_operator) <= 20 and int(x_operator) > 0))
+        return {**result, "personal": True, "sources": [], "confidence": 0.0}
 
     with trace_span("chat") as span:
         hits, trace = knowledge.search(question, history=history, top_k=top_k)
         span.update({
-            "rewritten": trace.get("normalized"),
             "intents": trace.get("intents"),
             "seasons": trace.get("seasons"),
             "bm25Top": trace.get("bm25_top", [])[:3],

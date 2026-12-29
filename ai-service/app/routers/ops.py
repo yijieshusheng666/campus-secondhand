@@ -15,9 +15,13 @@ import logging
 import os
 from datetime import datetime
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Depends, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import Literal, Annotated
+from uuid import uuid4
+from app.security import require_internal, require_operator
+from app.jsonl import append, latest
 
 from app.config import settings
 from app.deps import knowledge
@@ -26,56 +30,48 @@ from app.observability import METRICS_DIR, misses, summary, top_questions
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/ai/ops", tags=["ops"])
+router = APIRouter(prefix="/ai/ops", tags=["ops"], dependencies=[Depends(require_internal)])
 
 AUDIT_FILE = os.path.join(METRICS_DIR, "audit.jsonl")
 
 
-# ---- 权限（可选）----
-
-
-def _check_token(ops_token: str | None) -> None:
-    if settings.ops_token and ops_token != settings.ops_token:
-        raise HTTPException(status_code=401, detail="运营接口令牌不正确")
-
+# ---- 审计（可信 Java 身份；不记录密码、令牌或个人上下文） ----
 
 def _audit(action: str, operator: str, **fields) -> None:
-    os.makedirs(METRICS_DIR, exist_ok=True)
     record = {"at": datetime.now().isoformat(timespec="seconds"),
-              "operator": operator or "unknown", "action": action, **fields}
+              "operator": operator, "action": action, **fields}
     try:
-        with open(AUDIT_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-    except OSError as exc:
-        logger.warning("审计日志写入失败：%s", exc)
+        append(AUDIT_FILE, record, sync=True)
+    except OSError:
+        logger.error("审计日志写入失败")
+        # Do not falsely acknowledge an audited action as successful.
+        raise HTTPException(503, detail="Audit persistence unavailable")
 
 
 def audit_list(limit: int = 50) -> list[dict]:
-    if not os.path.exists(AUDIT_FILE):
-        return []
-    items = []
-    with open(AUDIT_FILE, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                try:
-                    items.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-    return list(reversed(items))[:limit]
+    return latest(AUDIT_FILE, limit)
 
+
+class _safe_writer:
+    def __init__(self, target):
+        self.writer = csv.writer(target)
+    def writerow(self, values):
+        def safe(value):
+            text = str(value)
+            return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n")) else text
+        return self.writer.writerow([safe(value) for value in values])
 
 # ---- 知识库管理 ----
 
 
 class KnowledgeUpsert(BaseModel):
-    id: str | None = None
-    shard: str = "faq"
-    title: str
-    content: str
-    tags: list[str] = []
-    source: str = ""
-    updated: str = ""
+    id: str | None = Field(default=None, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+    shard: Literal["rules", "guides", "faq", "campus", "reference"] = "faq"
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=8000)
+    tags: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=30)
+    source: str = Field(default="", max_length=200)
+    updated: str = Field(default="", max_length=40)
 
 
 @router.get("/kb/shards")
@@ -84,19 +80,16 @@ def kb_shards():
 
 
 @router.get("/kb/entries")
-def kb_entries(shard: str | None = None, q: str | None = None):
+def kb_entries(shard: Literal["rules", "guides", "faq", "campus", "reference"] | None = None, q: str | None = Query(None, max_length=200), limit: int = Query(2000, ge=1, le=2000), offset: int = Query(0, ge=0, le=2000)):
     items = knowledge.list_entries(shard, q)
-    return {"success": True, "total": len(items), "data": items}
+    return {"success": True, "total": len(items), "data": items[offset:offset+limit]}
 
 
 @router.post("/kb/entries")
-def kb_save(body: KnowledgeUpsert,
-            x_ops_token: str | None = Header(None, alias="X-Ops-Token"),
-            x_operator: str | None = Header(None, alias="X-Operator")):
-    _check_token(x_ops_token)
+def kb_save(body: KnowledgeUpsert, x_operator: str = Depends(require_operator)):
     doc_id = (body.id or "").strip()
     if not doc_id:
-        doc_id = f"{body.shard[:1].upper()}{knowledge.count() + 1:03d}"
+        doc_id = uuid4().hex
     if not body.title.strip():
         raise HTTPException(status_code=400, detail="标题不能为空")
 
@@ -109,18 +102,22 @@ def kb_save(body: KnowledgeUpsert,
         "source": body.source.strip() or f"{body.shard} 分片",
         "updated": body.updated.strip() or datetime.now().strftime("%Y-%m-%d"),
     }
-    created = knowledge.upsert(doc_id, entry)
+    _audit("upsert_requested", x_operator, id=doc_id)
+    try:
+        created = knowledge.upsert(doc_id, entry)
+    except ValueError as exc:
+        raise HTTPException(400, detail="Invalid knowledge entry") from exc
     _audit("create" if created else "update", x_operator, id=doc_id, title=entry["title"])
     return {"success": True, "created": created, "id": doc_id,
             "message": "知识已保存，索引已增量更新"}
 
 
 @router.delete("/kb/entries/{doc_id}")
-def kb_delete(doc_id: str,
-              x_ops_token: str | None = Header(None, alias="X-Ops-Token"),
-              x_operator: str | None = Header(None, alias="X-Operator")):
-    _check_token(x_ops_token)
+def kb_delete(doc_id: str, x_operator: str = Depends(require_operator)):
     entry = knowledge.entry(doc_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="知识条目不存在")
+    _audit("delete_requested", x_operator, id=doc_id)
     ok = knowledge.delete(doc_id)
     if not ok:
         raise HTTPException(status_code=404, detail="知识条目不存在")
@@ -132,7 +129,7 @@ def kb_delete(doc_id: str,
 def kb_export():
     """批量导出知识库（需求 §2.3.1）。"""
     buffer = io.StringIO()
-    writer = csv.writer(buffer)
+    writer = _safe_writer(buffer)
     writer.writerow(["知识ID", "所属分片", "标题", "正文", "标签", "溯源展示名", "更新时间"])
     for entry in knowledge.all_entries():
         writer.writerow([entry["id"], entry.get("shard", ""), entry["title"],
@@ -147,41 +144,41 @@ def kb_export():
 
 
 class KnowledgeImport(BaseModel):
-    entries: list[KnowledgeUpsert]
+    entries: list[KnowledgeUpsert] = Field(min_length=1, max_length=100)
 
 
 @router.post("/kb/import")
-def kb_import(body: KnowledgeImport,
-              x_ops_token: str | None = Header(None, alias="X-Ops-Token"),
-              x_operator: str | None = Header(None, alias="X-Operator")):
-    """批量导入（需求 §2.3.1）。"""
-    _check_token(x_ops_token)
-    imported = 0
+def kb_import(body: KnowledgeImport, x_operator: str = Depends(require_operator)):
+    """Validate the complete batch before one atomic catalog commit."""
+    entries = []
     for item in body.entries:
-        doc_id = (item.id or "").strip() or f"{item.shard[:1].upper()}{knowledge.count() + 1:03d}"
-        knowledge.upsert(doc_id, {
-            "id": doc_id, "shard": item.shard, "title": item.title,
+        doc_id = (item.id or "").strip() or uuid4().hex
+        entries.append((doc_id, {
+            "id": doc_id, "shard": item.shard, "title": item.title.strip(),
             "content": item.content, "tags": item.tags,
             "source": item.source or f"{item.shard} 分片",
             "updated": item.updated or datetime.now().strftime("%Y-%m-%d"),
-        })
-        imported += 1
+        }))
+    _audit("import_requested", x_operator, count=len(entries))
+    try:
+        imported = knowledge.import_entries(entries)
+    except ValueError as exc:
+        raise HTTPException(400, detail="Invalid import batch") from exc
     _audit("import", x_operator, count=imported)
     return {"success": True, "imported": imported, "total": knowledge.count()}
 
 
 @router.post("/kb/reindex")
-def kb_reindex(x_ops_token: str | None = Header(None, alias="X-Ops-Token"),
-               x_operator: str | None = Header(None, alias="X-Operator")):
+def kb_reindex(x_operator: str = Depends(require_operator)):
     """全量重建向量索引与 BM25 索引（需求 §2.3.2）。"""
-    _check_token(x_ops_token)
+    _audit("reindex_requested", x_operator)
     count = knowledge.rebuild_all()
     _audit("reindex", x_operator, count=count)
     return {"success": True, "count": count, "message": f"已重建索引，共 {count} 条"}
 
 
 @router.get("/kb/audit")
-def kb_audit(limit: int = 50):
+def kb_audit(limit: int = Query(50, ge=1, le=500)):
     return {"success": True, "data": audit_list(limit)}
 
 
@@ -195,25 +192,25 @@ def stats_summary():
     data["embeddingMode"] = embedder.mode()
     data["llmMode"] = "api" if settings.llm_enabled else "extractive"
     data["refuseThreshold"] = settings.refuse_threshold
-    data["retrieval"] = "BM25 + 向量 + RRF"
+    data["retrieval"] = "BM25 + BGE向量 + RRF" if embedder.mode() == "vector" else "BM25 + 哈希词频（非语义）+ RRF"
     return {"success": True, "data": data}
 
 
 @router.get("/stats/top-questions")
-def stats_top(limit: int = 10):
+def stats_top(limit: int = Query(10, ge=1, le=500)):
     return {"success": True, "data": top_questions(limit)}
 
 
 @router.get("/stats/misses")
-def stats_misses(limit: int = 50):
+def stats_misses(limit: int = Query(50, ge=1, le=500)):
     return {"success": True, "data": misses(limit)}
 
 
 @router.get("/stats/misses.csv")
-def stats_misses_csv(limit: int = 200):
+def stats_misses_csv(limit: int = Query(200, ge=1, le=500)):
     """未命中问题导出，供人工补充进知识库（需求 §2.3.3）。"""
     buffer = io.StringIO()
-    writer = csv.writer(buffer)
+    writer = _safe_writer(buffer)
     writer.writerow(["时间", "未命中问题", "最高置信度"])
     for item in misses(limit):
         writer.writerow([item["at"], item["question"], item["confidence"]])

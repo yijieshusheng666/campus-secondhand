@@ -15,6 +15,7 @@ public class Goods {
     public static final String STATUS_PENDING = "待审核";
     public static final String STATUS_ON_SALE = "在售";
     public static final String STATUS_OFF = "已下架";
+    public static final String STATUS_RESERVED = "已预订";
     public static final String STATUS_SOLD = "已售";
     public static final String STATUS_REJECTED = "未通过";
 
@@ -88,7 +89,7 @@ public class Goods {
     }
 
     public String getStatus() {
-        return status == null ? STATUS_ON_SALE : status;
+        return status == null ? STATUS_PENDING : status;
     }
 
     public void setStatus(String status) {

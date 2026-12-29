@@ -82,7 +82,9 @@ def test_history_block_enters_prompt():
         {"role": "assistant", "content": "参考区间 15-30 元。"},
     ])
     assert "高数教材多少钱" in block
-    assert "助手：参考区间 15-30 元。" in block
+    import json
+    rows = json.loads(block.strip().splitlines()[-1])
+    assert rows[1] == {"role": "assistant", "content": "参考区间 15-30 元。"}
 
     prompt = RAG_QA.format(context="- [1] F001（高频 FAQ）正文…", question="那大英呢", history=block)
     assert "高数教材多少钱" in prompt, "上一轮内容必须出现在提示词里"

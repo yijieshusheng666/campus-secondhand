@@ -10,12 +10,17 @@ import com.example.demo.entity.Review;
 @Mapper
 public interface ReviewMapper {
 
-    List<Review> findByRevieweeId(@Param("userId") Long userId);
+    @Deprecated default List<Review> findByRevieweeId(Long userId){return findReceivedPage(userId,100,0); }
 
-    List<Review> findByReviewerId(@Param("userId") Long userId);
+    @Deprecated default List<Review> findByReviewerId(Long userId){return findSentPage(userId,100,0); }
 
-    List<Review> findByGoodsId(@Param("goodsId") Long goodsId);
+    @Deprecated default List<Review> findByGoodsId(Long goodsId){return findGoodsPage(goodsId,100,0); }
 
+    List<Review> findReceivedPage(@Param("userId") Long userId,@Param("limit") int limit,@Param("offset") long offset);
+    List<Review> findSentPage(@Param("userId") Long userId,@Param("limit") int limit,@Param("offset") long offset);
+    List<Review> findGoodsPage(@Param("goodsId") Long goodsId,@Param("limit") int limit,@Param("offset") long offset);
+    java.util.Map<String,Object> goodsSummary(@Param("goodsId") Long goodsId);
+    java.util.Map<String,Object> trustedSummary(@Param("userId") Long userId);
     int countByRevieweeId(@Param("userId") Long userId);
 
     Double avgScoreByRevieweeId(@Param("userId") Long userId);

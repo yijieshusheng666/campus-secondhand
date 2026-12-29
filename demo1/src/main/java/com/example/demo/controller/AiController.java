@@ -1,534 +1,454 @@
 package com.example.demo.controller;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-
-import org.springframework.beans.factory.annotation.Autowired;
+import com.alibaba.fastjson2.JSONObject;
+import com.example.demo.auth.AuthContext;
+import com.example.demo.entity.Goods;
+import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.service.AiClient;
+import com.example.demo.service.AiGoodsCandidates;
+import com.example.demo.service.AiInputs;
+import com.example.demo.service.AiIndexRebuildService;
+import com.example.demo.service.KeywordUtil;
+import com.example.demo.service.PersonalAiContext;
+import com.example.demo.web.ApiResponses;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
-import com.alibaba.fastjson2.JSONArray;
-import com.alibaba.fastjson2.JSONObject;
-import com.example.demo.entity.Goods;
-import com.example.demo.mapper.GoodsMapper;
-import com.example.demo.service.AiClient;
-import com.example.demo.service.KeywordUtil;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
-/**
- * AI 相关业务接口。语义召回在 Python 服务完成，过滤与回填在本层完成，
- * 保证价格、分类、在售状态以 MySQL 为唯一数据源。
- */
+/** AI application boundary: validate and forward only allowlisted data. MySQL, not AI, is
+ * authoritative for goods availability, prices, and the authenticated user's private records. */
 @RestController
 @RequestMapping("/api/ai")
 public class AiController {
-
     private static final int OVER_FETCH_FACTOR = 3;
-    /** A4 定价建议：取多少件同类商品做价格样本 */
     private static final int PRICE_SAMPLE_SIZE = 12;
-    /** 样本少于这个数就不给建议价，避免一条数据瞎猜 */
     private static final int MIN_PRICE_SAMPLES = 2;
-    /** 定价样本的相对分下限：低于「最高分 × 该系数」的同类样本不参与统计 */
     private static final double PRICE_RELATIVE_FLOOR = 0.35;
-    /** 定价补扫的关键词切分上限 */
     private static final int PRICE_GRAM_LIMIT = 20;
 
-    @Autowired
-    private AiClient aiClient;
+    private final AiClient aiClient;
+    private final GoodsMapper goodsMapper;
+    private final PersonalAiContext personalAiContext;
+    private final AiIndexRebuildService indexRebuild;
 
-    @Autowired
-    private GoodsMapper goodsMapper;
+    public AiController(AiClient aiClient, GoodsMapper goodsMapper, PersonalAiContext personalAiContext,
+                        AiIndexRebuildService indexRebuild) {
+        this.aiClient = aiClient;
+        this.goodsMapper = goodsMapper;
+        this.personalAiContext = personalAiContext;
+        this.indexRebuild = indexRebuild;
+    }
 
-    /** 语义搜索：关键词→语义召回→MySQL 回填→分类/价格/在售过滤。 */
+    @ExceptionHandler(AiClient.RequestFailure.class)
+    public ResponseEntity<Map<String, Object>> aiFailure(AiClient.RequestFailure failure) {
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(failure.getStatus());
+        if (failure.getStatus() == 429) response.header("Retry-After", "60");
+        return response.body(Map.of("success", false, "available", false, "message", failure.getMessage()));
+    }
+
+    @GetMapping("/health")
+    public ResponseEntity<?> health() {
+        JSONObject response = aiClient.health();
+        boolean ready = response != null && "ok".equals(response.getString("status"))
+                && Boolean.TRUE.equals(response.getBoolean("ready"));
+        String embedding = mode(response, "embedding", Set.of("vector", "tfidf"));
+        String llm = mode(response, "llm", Set.of("api", "extractive"));
+        // LLM mode denotes configuration, not a successful live provider inference.
+        JSONObject index = response == null ? null : response.getJSONObject("index");
+        boolean compatible = index != null && Boolean.TRUE.equals(index.getBoolean("compatible"));
+        return ResponseEntity.ok(Map.of("success", ready, "available", ready, "ready", ready,
+                "embedding", Map.of("mode", embedding), "llm", Map.of("mode", llm),
+                "index", Map.of("compatible", compatible)));
+    }
+
+    private static String mode(JSONObject response, String group, Set<String> allowed) {
+        if (response == null) return "unavailable";
+        JSONObject object = response.getJSONObject(group);
+        String value = object == null ? null : object.getString("mode");
+        return value != null && allowed.contains(value) ? value : "unknown";
+    }
+
     @GetMapping("/search")
     public ResponseEntity<?> semanticSearch(
             @RequestParam String keyword,
             @RequestParam(required = false) String category,
             @RequestParam(required = false) Double maxPrice,
             @RequestParam(defaultValue = "12") int topK) {
-
-        if (keyword == null || keyword.isBlank()) {
-            return ResponseEntity.ok(Map.of("success", true, "semantic", false, "data", List.of()));
-        }
-
-        List<Map<String, Object>> hits = aiClient.search(keyword.trim(), topK * OVER_FETCH_FACTOR);
-        if (hits.isEmpty()) {
-            // AI 服务不可用或无召回：交由前端回退到关键词搜索
-            return ResponseEntity.ok(Map.of("success", true, "semantic", false, "data", List.of()));
-        }
-
+        String query = AiInputs.bounded(keyword, "keyword", 500).trim();
+        String selectedCategory = normalizeCategory(category);
+        int count = AiInputs.range(topK, "topK", 1, 50);
+        if (maxPrice != null && (!Double.isFinite(maxPrice) || maxPrice < 0 || maxPrice > 100000000))
+            throw AiInputs.invalid("maxPrice");
+        if (query.isEmpty()) return ResponseEntity.ok(searchResult(List.of(), "unavailable"));
+        AiClient.SearchResult retrieval = aiClient.searchDetailed(query, Math.min(100, count * OVER_FETCH_FACTOR), null);
+        List<Long> ids = retrieval.hits().stream().map(hit -> ((Number)hit.get("goodsId")).longValue())
+                .distinct().toList();
+        Map<Long, Goods> rows = AiGoodsCandidates.batch(goodsMapper, ids);
         List<Goods> filtered = new ArrayList<>();
-        for (Map<String, Object> hit : hits) {
-            if (filtered.size() >= topK) {
-                break;
-            }
-            Long goodsId = (Long) hit.get("goodsId");
-            Goods goods = goodsMapper.findById(goodsId);
-            if (goods == null) {
-                continue;
-            }
-            // 只有「在售」商品能被搜到：待审核 / 已下架 / 未通过 / 已售都要过滤掉
-            if (!Goods.STATUS_ON_SALE.equals(goods.getStatus())) {
-                continue;
-            }
-            if (category != null && !category.isBlank() && !category.equals(goods.getCategory())) {
-                continue;
-            }
-            if (maxPrice != null && goods.getPrice() != null
-                    && goods.getPrice().doubleValue() > maxPrice) {
-                continue;
-            }
+        for (Long id : ids) {
+            Goods goods = rows.get(id);
+            if (filtered.size() >= count) break;
+            if (!AiGoodsCandidates.listed(goods)) continue;
+            if (selectedCategory != null && !selectedCategory.equals(goods.getCategory())) continue;
+            if (maxPrice != null && (goods.getPrice() == null || goods.getPrice().doubleValue() > maxPrice)) continue;
             filtered.add(goods);
         }
-
-        return ResponseEntity.ok(Map.of("success", true, "semantic", true, "data", filtered));
+        return ResponseEntity.ok(searchResult(filtered, retrieval.mode()));
     }
 
-    /** 全量重建向量索引：把当前所有在售商品推送给 AI 服务。 */
+    private static Map<String, Object> searchResult(List<Goods> goods, String mode) {
+        return Map.of("success", true, "semantic", !goods.isEmpty() && !"unavailable".equals(mode),
+                "data", goods, "mode", mode, "embeddingMode", mode);
+    }
+
+    /** Admin-only and bounded. A too-large catalog must be handled with a migration/partition plan;
+     * never silently replace the AI corpus with a partial rebuild. */
     @PostMapping("/reindex")
     public ResponseEntity<?> reindex() {
-        List<Map<String, Object>> items = new ArrayList<>();
-        for (Goods goods : goodsMapper.findByStatus(Goods.STATUS_ON_SALE)) {
-            Map<String, Object> item = new HashMap<>();
-            item.put("goodsId", goods.getId());
-            item.put("text", buildIndexText(goods));
-            items.add(item);
-        }
-        boolean ok = aiClient.rebuildIndex(items);
-        return ResponseEntity.ok(Map.of(
-                "success", ok,
-                "indexed", ok ? items.size() : 0,
-                "message", ok ? "索引重建完成" : "AI 服务不可用，索引未重建"));
+        requireAdmin();
+        AiIndexRebuildService.Result result = indexRebuild.rebuild();
+        return ResponseEntity.status(result.success() ? 200 : 503).body(Map.of("success", result.success(),
+                "indexed", result.count(),
+                "message", result.success() ? "索引重建完成" : "AI 服务未确认重建成功"));
     }
 
-    /** 商品索引文本：标题 + 分类 + 描述 + 课程号，供 Python 侧向量化。 */
     public static String buildIndexText(Goods goods) {
-        String title = goods.getTitle() == null ? "" : goods.getTitle();
-        String category = goods.getCategory() == null ? "" : goods.getCategory();
-        String description = goods.getDescription() == null ? "" : goods.getDescription();
-        String courseCode = goods.getCourseCode() == null ? "" : goods.getCourseCode();
-        return (title + " " + category + " " + description + " " + courseCode).trim();
+        return PersonalAiContext.clean(String.join(" ",
+                string(goods.getTitle()), string(goods.getCategory()),
+                string(goods.getDescription()), string(goods.getCourseCode())), 2000);
     }
 
-    /**
-     * RAG 客服问答：检索平台知识库 + 在售商品，再交给 AI 服务生成回答并附引用来源。
-     * AI 服务不可用时返回 available=false，由前端回退到关键词客服。
-     */
-    @PostMapping("/chat")
-    public ResponseEntity<?> chat(@RequestBody(required = false) Map<String, Object> body) {
-        Object rawQuestion = body == null ? null : body.get("question");
-        String question = rawQuestion == null ? "" : rawQuestion.toString().trim();
+    private static String string(String value) { return value == null ? "" : value; }
 
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("success", true);
+    private record ChatInput(Map<String, Object> payload, Long userId, boolean personal, String directAnswer) { }
 
-        if (question.isEmpty()) {
-            result.put("available", true);
-            result.put("mode", "none");
-            result.put("answer", "请告诉我你想问什么，比如「怎么退款」「有没有便宜的台灯」。");
-            result.put("sources", new ArrayList<>());
-            return ResponseEntity.ok(result);
-        }
-
-        JSONObject resp = aiClient.chat(question, extractHistory(body));
-        if (resp == null) {
-            result.put("available", false);
-            result.put("mode", "unavailable");
-            result.put("answer", "");
-            result.put("sources", new ArrayList<>());
-            return ResponseEntity.ok(result);
-        }
-
-        JSONArray sources = resp.getJSONArray("sources");
-        String answer = resp.getString("answer");
-
-        result.put("available", true);
-        result.put("mode", resp.getString("mode") == null ? "unknown" : resp.getString("mode"));
-        result.put("answer", answer == null ? "" : answer);
-        result.put("sources", sources == null ? new JSONArray() : sources);
-        return ResponseEntity.ok(result);
-    }
-
-    /** 把前端传来的多轮对话转成 AI 服务认识的 {role, content} 列表。 */
-    private List<Map<String, String>> extractHistory(Map<String, Object> body) {
-        return extractTurns(body, "history");
-    }
-
-    private List<Map<String, String>> extractTurns(Map<String, Object> body, String key) {
-        List<Map<String, String>> turns = new ArrayList<>();
-        if (body == null || !(body.get(key) instanceof List<?> raw)) {
-            return turns;
-        }
-        for (Object item : raw) {
-            if (item instanceof Map<?, ?> entry && entry.get("content") != null) {
-                Map<String, String> turn = new HashMap<>();
-                turn.put("role", entry.get("role") == null ? "user" : entry.get("role").toString());
-                turn.put("content", entry.get("content").toString());
-                turns.add(turn);
+    private ChatInput chatInput(Map<String, Object> body) {
+        String question = AiInputs.text(body, "question", AiInputs.MAX_QUESTION).trim();
+        List<Map<String, String>> history = AiInputs.turns(body, "history", 12, 500, Set.of("user", "assistant"));
+        // Never accept personalContext, personal_context, personalRequest, operator, userId,
+        // client-selected top_k, roles, or any other authority-bearing fields from the caller.
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("question", question);
+        payload.put("top_k", 4);
+        Long uid = AuthContext.userIdOrNull();
+        boolean personal = PersonalAiContext.isPersonal(question, history);
+        // Personal deterministic responses need no historical transcript. For ordinary queries,
+        // remove identifiable prior personal exchanges so private records do not reach the model.
+        payload.put("history", personal ? List.of() : PersonalAiContext.publicHistory(history));
+        if (question.isBlank()) return new ChatInput(payload, uid, false,
+                "请告诉我你想问什么，比如「怎么退款」「有没有便宜的台灯」。");
+        if (personal) {
+            payload.put("personalRequest", true);
+            if (uid == null) return new ChatInput(payload, uid, true, "请先登录，再到个人中心查询你的商品、订单或求购记录。");
+            try {
+                String context = personalAiContext.snapshot(uid);
+                if (context == null || context.isBlank()) return new ChatInput(payload, uid, true,
+                        "暂时无法读取个人记录，请到个人中心核对。");
+                payload.put("personalContext", context);
+            } catch (RuntimeException e) {
+                // Do not turn a failed private-data read into a misleading knowledge-base answer.
+                return new ChatInput(payload, uid, true, "暂时无法读取个人记录，请到个人中心核对。");
             }
         }
-        return turns;
+        return new ChatInput(payload, uid, personal, null);
     }
 
-    /**
-     * A5 对话摘要：总结与卖家的沟通，抽出价格、见面约定与待确认事项。
-     * AI 服务不可用时返回 available=false。
-     */
+    @PostMapping("/chat")
+    public ResponseEntity<?> chat(@RequestBody(required = false) Map<String, Object> body) {
+        ChatInput input = chatInput(body);
+        if (input.directAnswer() != null) {
+            return ResponseEntity.ok(directAnswer(input.directAnswer(), input.personal()));
+        }
+        try {
+            JSONObject response = aiClient.chat(input.payload());
+            if (response == null) throw new AiClient.RequestFailure(503, "AI 服务暂不可用");
+            // A personal request must be answered by the explicit personal path, never a KB result.
+            if (input.personal() && !Boolean.TRUE.equals(response.getBoolean("personal"))) {
+                return ResponseEntity.ok(directAnswer("暂时无法可靠处理个人记录，请到个人中心查看。", true));
+            }
+            String answer = response.getString("answer");
+            if (answer == null || answer.isBlank()) throw new AiClient.RequestFailure(502, "AI 服务响应无效");
+            Map<String, Object> result = new LinkedHashMap<>(response);
+            result.put("success", true);
+            result.put("available", !"unavailable".equals(response.getString("mode")));
+            if (input.personal()) { result.put("sources", List.of()); result.put("personal", true); }
+            return ResponseEntity.ok(result);
+        } catch (AiClient.RequestFailure failure) {
+            if (failure.getStatus() == 429) throw failure;
+            if (input.personal()) return ResponseEntity.ok(directAnswer("个人记录暂无法读取，请到个人中心核对。", true));
+            return ResponseEntity.ok(Map.of("success", false, "available", false, "mode", "unavailable",
+                    "answer", "", "sources", List.of(), "message", failure.getMessage()));
+        }
+    }
+
+    private static Map<String, Object> directAnswer(String answer, boolean personal) {
+        return Map.of("success", true, "available", !personal, "mode", personal ? "personal_unavailable" : "none",
+                "personal", personal, "refused", personal, "answer", answer, "sources", List.of());
+    }
+
+    @PostMapping("/chat/stream")
+    public ResponseEntity<StreamingResponseBody> chatStream(@RequestBody(required = false) Map<String, Object> body) {
+        // Build the private context and trusted identity on the authenticated request thread
+        // before Spring dispatches async handling and clears its ThreadLocal.
+        ChatInput input = chatInput(body);
+        StreamingResponseBody stream = out -> {
+            if (input.directAnswer() == null) {
+                aiClient.streamChat(input.payload(), input.userId(), input.personal(), out);
+            } else {
+                Map<String, Object> answer = directAnswer(input.directAnswer(), input.personal());
+                AiClient.writeEvent(out, Map.of("event", "meta", "personal", input.personal(),
+                        "refused", input.personal(), "sources", List.of()));
+                AiClient.writeEvent(out, Map.of("event", "delta", "text", input.directAnswer()));
+                Map<String, Object> done = new LinkedHashMap<>(answer);
+                done.put("event", "done");
+                AiClient.writeEvent(out, done);
+            }
+        };
+        return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
+                .header(HttpHeaders.CACHE_CONTROL, "no-store").header("X-Accel-Buffering", "no")
+                .body(stream);
+    }
+
     @PostMapping("/summarize")
     public ResponseEntity<?> summarize(@RequestBody(required = false) Map<String, Object> body) {
-        JSONObject resp = aiClient.summarize(
-                extractTurns(body, "messages"),
-                text(body, "goodsTitle"),
-                decimal(body, "goodsPrice"));
-        return ResponseEntity.ok(wrap(resp));
+        List<Map<String, String>> messages = AiInputs.turns(body, "messages", 100, 1000,
+                Set.of("mine", "peer", "user", "assistant", "buyer", "seller"));
+        return ResponseEntity.ok(wrap(aiClient.summarize(messages, AiInputs.text(body, "goodsTitle", 200),
+                AiInputs.price(body, "goodsPrice"))));
     }
 
-    /**
-     * A5 议价话术：按商品价格给三档可直接发送的讲价话术。
-     * AI 服务不可用时返回 available=false。
-     */
     @PostMapping("/negotiate")
     public ResponseEntity<?> negotiate(@RequestBody(required = false) Map<String, Object> body) {
-        JSONObject resp = aiClient.negotiate(
-                text(body, "goodsTitle"),
-                decimal(body, "goodsPrice"),
-                text(body, "description"));
-        return ResponseEntity.ok(wrap(resp));
+        return ResponseEntity.ok(wrap(aiClient.negotiate(AiInputs.text(body, "goodsTitle", 200),
+                AiInputs.price(body, "goodsPrice"), AiInputs.text(body, "description", 2000))));
     }
 
-    /**
-     * A6 内容风控：检查标题与描述。规则层永远可用，配了 LLM 会叠加模型判断。
-     * 发布商品接口也会独立调用一次，前端绕过也拦得住。
-     */
     @PostMapping("/moderate")
     public ResponseEntity<?> moderate(@RequestBody(required = false) Map<String, Object> body) {
-        JSONObject resp = aiClient.moderate(text(body, "title"), text(body, "description"));
-        return ResponseEntity.ok(wrap(resp));
+        JSONObject response = aiClient.moderate(AiInputs.text(body, "title", 100),
+                AiInputs.text(body, "description", 2000));
+        // Caller must not interpret absence as pass. Goods publishing runs local rules and manual review.
+        return ResponseEntity.ok(response == null
+                ? Map.of("success", false, "available", false, "level", "warn",
+                        "message", "AI 审核不可用，商品需人工审核")
+                : wrap(response));
     }
 
-    /**
-     * A3 图片识别自动发布：把图片交给多模态模型，返回预填的标题/分类/成色/描述。
-     * 未配置多模态模型时返回 available=false，前端提示手动填写。
-     */
     @PostMapping("/vision")
     public ResponseEntity<?> vision(@RequestBody(required = false) Map<String, Object> body) {
-        JSONObject resp = aiClient.vision(text(body, "image"), text(body, "mime"));
-        return ResponseEntity.ok(wrap(resp));
+        String image = AiInputs.text(body, "image", AiInputs.MAX_ENCODED_IMAGE);
+        String mime = AiInputs.visionMime(image, AiInputs.text(body, "mime", 32));
+        return ResponseEntity.ok(wrap(aiClient.vision(image, mime)));
     }
 
-    /**
-     * A4 智能定价建议：用语义检索找到同类商品，按价格分布给建议价。
-     * 只在 Java 侧编排，不新增 AI 接口 —— 价格以 MySQL 为唯一数据源。
-     */
     @GetMapping("/price-suggest")
     public ResponseEntity<?> priceSuggest(@RequestParam String title,
                                           @RequestParam(required = false) String category,
                                           @RequestParam(required = false) String description) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("success", true);
+        String query = AiInputs.bounded(title, "title", 100).trim();
+        AiInputs.bounded(description, "description", 2000);
+        String selectedCategory = normalizeCategory(category);
+        if (query.isEmpty()) return ResponseEntity.ok(Map.of("success", true, "available", false,
+                "message", "先填商品标题，我再帮你估个价"));
 
-        if (title == null || title.isBlank()) {
-            result.put("available", false);
-            result.put("message", "先填商品标题，我再帮你估个价");
-            return ResponseEntity.ok(result);
-        }
-
-        // 注意：**不要把分类拼进检索词**。分类名出现在同类目每件商品的文案里，
-        // 拼进去会让整个类目互相"相似"（实测「索尼降噪耳机 电子产品」把 iPhone、
-        // MacBook 都拉进样本来，建议价被抬到 ¥6499）。分类只用于兜底补齐。
-        String sampleQuery = title.trim();
-
-        List<Map<String, Object>> hits = aiClient.search(sampleQuery, PRICE_SAMPLE_SIZE * 2, 0.0);
-        double best = 0;
-        for (Map<String, Object> hit : hits) {
-            if (hit.get("score") instanceof Number number) {
-                best = Math.max(best, number.doubleValue());
-            }
-        }
-        double floor = best * PRICE_RELATIVE_FLOOR;
-
-        // 候选 = 语义召回（只覆盖在售）+ Java 侧关键词扫描（覆盖全部商品）。
-        // 必须补后一步：定价要参考"已售/历史"的价格，而 AI 索引里只有在售商品。
-        // 实测「索尼降噪耳机」只召回 1 件（AirPods 已售、不在索引里），补扫后才有 2 件同类样本。
+        AiClient.SearchResult retrieval = aiClient.searchDetailed(query, PRICE_SAMPLE_SIZE * 2, 0.0);
         Map<Long, Double> candidateScores = new LinkedHashMap<>();
-        for (Map<String, Object> hit : hits) {
-            Object score = hit.get("score");
-            double value = score instanceof Number number ? number.doubleValue() : 0;
-            if (value >= floor && value > 0 && hit.get("goodsId") instanceof Number id) {
-                candidateScores.put(id.longValue(), value);
-            }
+        double best = retrieval.hits().stream().mapToDouble(hit -> ((Number)hit.get("score")).doubleValue())
+                .max().orElse(0);
+        double floor = best * PRICE_RELATIVE_FLOOR;
+        for (Map<String, Object> hit : retrieval.hits()) {
+            double value = ((Number)hit.get("score")).doubleValue();
+            if (value >= floor && value > 0) candidateScores.put(((Number)hit.get("goodsId")).longValue(), value);
         }
-        List<String> grams = KeywordUtil.grams(sampleQuery, PRICE_GRAM_LIMIT);
-        for (Goods goods : goodsMapper.findAll()) {
-            if (goods.getPrice() == null || grams.isEmpty()) {
-                continue;
-            }
-            String text = (goods.getTitle() == null ? "" : goods.getTitle())
-                    + (goods.getCategory() == null ? "" : goods.getCategory())
-                    + (goods.getDescription() == null ? "" : goods.getDescription());
-            int hitCount = 0;
-            for (String gram : grams) {
-                if (text.contains(gram)) {
-                    hitCount++;
-                }
-            }
-            if (hitCount > 0) {
-                double keywordScore = hitCount / (double) grams.size();
-                candidateScores.merge(goods.getId(), keywordScore, Math::max);
-            }
+        Map<Long, Goods> rows = new LinkedHashMap<>(AiGoodsCandidates.candidates(goodsMapper, selectedCategory, query, 160));
+        rows.putAll(AiGoodsCandidates.batch(goodsMapper, candidateScores.keySet()));
+        List<String> grams = KeywordUtil.grams(query, PRICE_GRAM_LIMIT);
+        for (Goods goods : rows.values()) {
+            if (!eligiblePricing(goods, selectedCategory) || grams.isEmpty()) continue;
+            String text = (string(goods.getTitle()) + " " + string(goods.getCategory()) + " " +
+                    string(goods.getDescription()) + " " + string(goods.getCourseCode())).toLowerCase(java.util.Locale.ROOT);
+            long hits = grams.stream().filter(text::contains).count();
+            if (hits > 0) candidateScores.merge(goods.getId(), hits / (double)grams.size(), Math::max);
         }
-
         List<Long> ranked = new ArrayList<>(candidateScores.keySet());
         ranked.sort((a, b) -> Double.compare(candidateScores.get(b), candidateScores.get(a)));
-
         Map<Long, Goods> samples = new LinkedHashMap<>();
         for (Long id : ranked) {
-            if (samples.size() >= PRICE_SAMPLE_SIZE) {
-                break;
-            }
-            Goods g = goodsMapper.findById(id);
-            if (g != null && g.getPrice() != null) {
-                samples.put(g.getId(), g);
-            }
+            if (samples.size() >= PRICE_SAMPLE_SIZE) break;
+            Goods g = rows.get(id);
+            if (eligiblePricing(g, selectedCategory)) samples.put(id, g);
         }
-
-        // 相似样本不够时退回同类目补齐，但要如实告诉用户这是"粗估"
         int exactCount = samples.size();
         boolean coarse = exactCount < MIN_PRICE_SAMPLES;
-        if (coarse && category != null && !category.isBlank()) {
-            for (Goods goods : goodsMapper.findAll()) {
-                if (samples.size() >= PRICE_SAMPLE_SIZE) {
-                    break;
-                }
-                if (category.equals(goods.getCategory()) && goods.getPrice() != null) {
-                    samples.putIfAbsent(goods.getId(), goods);
-                }
+        if (coarse && selectedCategory != null) {
+            // Bounded category fallback uses the already-fetched candidates (no second table scan).
+            for (Goods goods : rows.values()) {
+                if (samples.size() >= PRICE_SAMPLE_SIZE) break;
+                if (eligiblePricing(goods, selectedCategory)) samples.putIfAbsent(goods.getId(), goods);
             }
         }
-
         if (samples.size() < MIN_PRICE_SAMPLES) {
-            result.put("available", false);
-            result.put("message", "同类商品太少（只有 " + samples.size() + " 件），暂时估不出参考价");
-            return ResponseEntity.ok(result);
+            return ResponseEntity.ok(Map.of("success", true, "available", false,
+                    "message", "同类商品太少，暂时估不出可靠参考价"));
         }
-
-        List<BigDecimal> prices = new ArrayList<>();
-        for (Goods goods : samples.values()) {
-            prices.add(goods.getPrice());
-        }
-        prices.sort(Comparator.naturalOrder());
-
-        // 中位数：偶数个样本取中间两个的平均，避免"取偏大那个"把建议价抬高
-        BigDecimal median;
+        List<BigDecimal> prices = samples.values().stream().map(Goods::getPrice).sorted().toList();
         int size = prices.size();
-        if (size % 2 == 1) {
-            median = prices.get(size / 2);
-        } else {
-            median = prices.get(size / 2 - 1).add(prices.get(size / 2))
-                    .divide(BigDecimal.valueOf(2), 0, RoundingMode.HALF_UP);
-        }
-        BigDecimal low = prices.get((int) Math.floor((size - 1) * 0.25));
-        BigDecimal high = prices.get((int) Math.ceil((size - 1) * 0.75));
-
+        BigDecimal median = size % 2 == 1 ? prices.get(size / 2)
+                : prices.get(size / 2 - 1).add(prices.get(size / 2)).divide(BigDecimal.valueOf(2), 2, RoundingMode.HALF_UP);
+        BigDecimal low = prices.get((int)Math.floor((size - 1) * 0.25));
+        BigDecimal high = prices.get((int)Math.ceil((size - 1) * 0.75));
         List<Map<String, Object>> sampleViews = new ArrayList<>();
         for (Goods goods : samples.values()) {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("id", goods.getId());
-            item.put("title", goods.getTitle());
-            item.put("price", goods.getPrice());
-            item.put("category", goods.getCategory());
-            item.put("status", goods.getStatus());
-            sampleViews.add(item);
+            // Historical sold samples affect only the aggregate; never disclose their private details.
+            if (!AiGoodsCandidates.listed(goods)) continue;
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("id", goods.getId());
+            view.put("title", goods.getTitle());
+            view.put("price", goods.getPrice());
+            view.put("category", goods.getCategory());
+            view.put("status", goods.getStatus());
+            sampleViews.add(view);
         }
-
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("success", true);
         result.put("available", true);
         result.put("suggested", median);
         result.put("low", low);
         result.put("high", high);
-        result.put("sampleCount", samples.size());
+        result.put("sampleCount", size);
         result.put("exactCount", exactCount);
         result.put("coarse", coarse);
         result.put("samples", sampleViews);
-        String basis = coarse
-                ? "同分类 " + samples.size() + " 件商品（只找到 " + exactCount + " 件高度相似，属于粗估）"
-                : "同类 " + samples.size() + " 件商品";
-        result.put("message", "参考" + basis + "，建议定价 ¥"
-                + median.stripTrailingZeros().toPlainString());
+        result.put("message", "基于有限近期在售及匿名历史样本" + (coarse ? "粗估" : "参考") +
+                "，非实际成交估值：¥" + median.stripTrailingZeros().toPlainString());
         return ResponseEntity.ok(result);
     }
 
-    /**
-     * SSE 流式转发：不缓冲，把 AI 服务的流逐行透传给前端，
-     * 保证「首字响应 ≤1 秒」在跨服务调用后依然成立。
-     */
-    @PostMapping("/chat/stream")
-    public ResponseEntity<StreamingResponseBody> chatStream(
-            @RequestBody(required = false) Map<String, Object> body) {
-        StreamingResponseBody stream = out ->
-                aiClient.streamChat(body == null ? Map.of() : body, out);
-        return ResponseEntity.ok()
-                .contentType(MediaType.TEXT_EVENT_STREAM)
-                .body(stream);
+    private static boolean eligiblePricing(Goods goods, String category) {
+        return AiGoodsCandidates.pricingVisible(goods) && (category == null || category.equals(goods.getCategory()));
     }
 
-    // ---- 运营端代理（知识库管理与统计）----
+    private static String normalizeCategory(String category) {
+        String selected = AiInputs.bounded(category, "category", 100).trim();
+        return selected.isEmpty() || "全部".equals(selected) || "不限".equals(selected) ? null : selected;
+    }
 
+    private static void requireAdmin() {
+        if (!AuthContext.isAdmin() || AuthContext.userIdOrNull() == null)
+            throw new AiClient.RequestFailure(403, "需要管理员权限");
+    }
+
+    // ---- Knowledge operations: require administrator identity at the controller too ----
     @GetMapping("/ops/kb/shards")
     public ResponseEntity<?> kbShards() {
-        return wrapOrFallback(aiClient.json(HttpMethod.GET, "/ai/ops/kb/shards", null));
+        return ops(HttpMethod.GET, "/ai/ops/kb/shards", null);
     }
 
     @GetMapping("/ops/kb/entries")
     public ResponseEntity<?> kbEntries(@RequestParam(required = false) String shard,
-                                      @RequestParam(name = "q", required = false) String keyword) {
-        StringBuilder path = new StringBuilder("/ai/ops/kb/entries");
-        boolean first = true;
-        if (shard != null && !shard.isBlank()) {
-            path.append(first ? "?" : "&").append("shard=").append(shard);
-            first = false;
-        }
-        if (keyword != null && !keyword.isBlank()) {
-            path.append(first ? "?" : "&").append("q=").append(URLEncoder.encode(keyword, StandardCharsets.UTF_8));
-        }
-        return wrapOrFallback(aiClient.json(HttpMethod.GET, path.toString(), null));
+                                      @RequestParam(name = "q", required = false) String keyword,
+                                      @RequestParam(defaultValue = "2000") int limit,
+                                      @RequestParam(defaultValue = "0") int offset) {
+        String checkedShard = AiInputs.shard(shard);
+        String checkedKeyword = AiInputs.bounded(keyword, "q", 200);
+        String path = "/ai/ops/kb/entries?limit=" + AiInputs.range(limit, "limit", 1, 2000)
+                + "&offset=" + AiInputs.range(offset, "offset", 0, 2000)
+                + (checkedShard.isEmpty() ? "" : "&shard=" + checkedShard)
+                + (checkedKeyword.isEmpty() ? "" : "&q=" + URLEncoder.encode(checkedKeyword, StandardCharsets.UTF_8));
+        return ops(HttpMethod.GET, path, null);
     }
 
     @PostMapping("/ops/kb/entries")
     public ResponseEntity<?> kbSave(@RequestBody Map<String, Object> body) {
-        return wrapOrFallback(aiClient.json(HttpMethod.POST, "/ai/ops/kb/entries", body));
+        requireAdmin();
+        return ops(HttpMethod.POST, "/ai/ops/kb/entries", AiInputs.knowledge(body));
     }
 
     @PostMapping("/ops/kb/reindex")
     public ResponseEntity<?> kbReindex() {
-        return wrapOrFallback(aiClient.json(HttpMethod.POST, "/ai/ops/kb/reindex", Map.of()));
+        return ops(HttpMethod.POST, "/ai/ops/kb/reindex", Map.of());
     }
 
     @DeleteMapping("/ops/kb/entries/{id}")
     public ResponseEntity<?> kbDelete(@PathVariable("id") String id) {
-        return wrapOrFallback(aiClient.json(HttpMethod.DELETE, "/ai/ops/kb/entries/" + id, null));
+        return ops(HttpMethod.DELETE, "/ai/ops/kb/entries/" + AiInputs.id(id), null);
     }
 
     @PostMapping("/ops/kb/import")
     public ResponseEntity<?> kbImport(@RequestBody Map<String, Object> body) {
-        return wrapOrFallback(aiClient.json(HttpMethod.POST, "/ai/ops/kb/import", body));
+        requireAdmin();
+        Object raw = body.get("entries");
+        if (!(raw instanceof List<?> entries) || entries.isEmpty() || entries.size() > 100) throw AiInputs.invalid("entries");
+        List<Map<String, Object>> checked = new ArrayList<>();
+        for (Object item : entries) {
+            if (!(item instanceof Map<?, ?> entry)) throw AiInputs.invalid("entries");
+            checked.add(AiInputs.knowledge(entry));
+        }
+        return ops(HttpMethod.POST, "/ai/ops/kb/import", Map.of("entries", checked));
     }
 
-    /** 审计日志查询（运营端可看谁在什么时候改了哪条）。 */
     @GetMapping("/ops/kb/audit")
     public ResponseEntity<?> kbAudit(@RequestParam(defaultValue = "50") int limit) {
-        return wrapOrFallback(aiClient.json(HttpMethod.GET,
-                "/ai/ops/kb/audit?limit=" + limit, null));
+        return ops(HttpMethod.GET, "/ai/ops/kb/audit?limit=" + AiInputs.range(limit, "limit", 1, 500), null);
     }
 
-    /** 知识库 CSV 导出：透传 AI 服务原始字节，带 Content-Disposition 触发浏览器下载。 */
     @GetMapping("/ops/kb/entries.csv")
     public ResponseEntity<?> kbExport() {
-        byte[] body = aiClient.bytes("/ai/ops/kb/entries.csv");
-        if (body == null) {
-            return ResponseEntity.ok(Map.of(
-                    "success", false, "available", false, "message", "AI 服务不可用"));
-        }
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType("text/csv"));
-        headers.setContentDispositionFormData("attachment", "knowledge.csv");
-        return ResponseEntity.ok()
-                .headers(headers)
-                .body(new ByteArrayResource(body));
+        return csv("/ai/ops/kb/entries.csv", "knowledge.csv");
     }
 
     @GetMapping("/ops/stats/summary")
-    public ResponseEntity<?> statsSummary() {
-        return wrapOrFallback(aiClient.json(HttpMethod.GET, "/ai/ops/stats/summary", null));
-    }
+    public ResponseEntity<?> statsSummary() { return ops(HttpMethod.GET, "/ai/ops/stats/summary", null); }
 
     @GetMapping("/ops/stats/top-questions")
     public ResponseEntity<?> statsTop(@RequestParam(defaultValue = "10") int limit) {
-        return wrapOrFallback(aiClient.json(HttpMethod.GET,
-                "/ai/ops/stats/top-questions?limit=" + limit, null));
+        return ops(HttpMethod.GET, "/ai/ops/stats/top-questions?limit=" + AiInputs.range(limit, "limit", 1, 500), null);
     }
 
     @GetMapping("/ops/stats/misses")
     public ResponseEntity<?> statsMisses(@RequestParam(defaultValue = "50") int limit) {
-        return wrapOrFallback(aiClient.json(HttpMethod.GET,
-                "/ai/ops/stats/misses?limit=" + limit, null));
+        return ops(HttpMethod.GET, "/ai/ops/stats/misses?limit=" + AiInputs.range(limit, "limit", 1, 500), null);
     }
 
-    /** 拒答样本 CSV 导出：同上，原始字节透传。 */
     @GetMapping("/ops/stats/misses.csv")
-    public ResponseEntity<?> statsMissesCsv() {
-        byte[] body = aiClient.bytes("/ai/ops/stats/misses.csv");
-        if (body == null) {
-            return ResponseEntity.ok(Map.of(
-                    "success", false, "available", false, "message", "AI 服务不可用"));
-        }
+    public ResponseEntity<?> statsMissesCsv() { return csv("/ai/ops/stats/misses.csv", "misses.csv"); }
+
+    private ResponseEntity<?> ops(HttpMethod method, String path, Object body) {
+        requireAdmin();
+        return ResponseEntity.ok(aiClient.json(method, path, body));
+    }
+
+    private ResponseEntity<?> csv(String path, String filename) {
+        requireAdmin();
+        byte[] bytes = aiClient.bytes(path);
         HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType("text/csv"));
-        headers.setContentDispositionFormData("attachment", "misses.csv");
-        return ResponseEntity.ok()
-                .headers(headers)
-                .body(new ByteArrayResource(body));
+        headers.setContentType(MediaType.parseMediaType("text/csv;charset=UTF-8"));
+        headers.setContentDisposition(org.springframework.http.ContentDisposition.attachment().filename(filename).build());
+        headers.setCacheControl("no-store");
+        headers.set("X-Content-Type-Options", "nosniff");
+        return ResponseEntity.ok().headers(headers).body(new ByteArrayResource(bytes));
     }
 
-    private ResponseEntity<?> wrapOrFallback(JSONObject resp) {
-        if (resp == null) {
-            Map<String, Object> error = new LinkedHashMap<>();
-            error.put("success", false);
-            error.put("available", false);
-            error.put("message", "AI 服务不可用，请确认 8000 端口已启动");
-            return ResponseEntity.ok(error);
-        }
-        return ResponseEntity.ok(resp);
-    }
-
-    /** 统一包装 AI 服务响应；服务不可用时给出 available=false，前端据此提示。 */
-    private Map<String, Object> wrap(JSONObject resp) {
+    private static Map<String, Object> wrap(JSONObject response) {
+        if (response == null) return Map.of("success", false, "available", false);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("success", true);
-        if (resp == null) {
-            result.put("available", false);
-            return result;
-        }
         result.put("available", true);
-        result.putAll(resp);
+        result.putAll(response);
         return result;
-    }
-
-    /** 定价用的关键词切分：见 KeywordUtil（与求购撮合共用同一套切分规则）。 */
-
-    private static String text(Map<String, Object> body, String key) {
-        if (body == null || body.get(key) == null) {
-            return "";
-        }
-        return body.get(key).toString();
-    }
-
-    private static BigDecimal decimal(Map<String, Object> body, String key) {
-        if (body == null || body.get(key) == null) {
-            return null;
-        }
-        try {
-            return new BigDecimal(body.get(key).toString());
-        } catch (NumberFormatException e) {
-            return null;
-        }
     }
 }

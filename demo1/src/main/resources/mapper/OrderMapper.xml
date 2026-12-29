@@ -4,37 +4,92 @@
 
     <sql id="cols">
         id, goods_id, goods_title, goods_price, goods_image, buyer_id, buyer_name, seller_id,
-        receiver, phone, address, status, escrow_status, paid_at, settled_at, created_at
+        receiver, phone, address, status, escrow_status, paid_at, settled_at, created_at, refund_origin_status, dispute_origin_status, shipping_data_version
     </sql>
 
     <select id="findById" resultType="com.example.demo.entity.Order">
         SELECT <include refid="cols"/> FROM orders WHERE id = #{id}
     </select>
 
-    <select id="findByBuyerId" resultType="com.example.demo.entity.Order">
-        SELECT <include refid="cols"/> FROM orders
-        WHERE buyer_id = #{buyerId}
-        ORDER BY created_at DESC, id DESC
+    <select id="findByIdForUpdate" resultType="com.example.demo.entity.Order">
+        SELECT <include refid="cols"/> FROM orders WHERE id = #{id} FOR UPDATE
+    </select>
+    <select id="expiredPendingIds" resultType="long">
+        SELECT id FROM orders WHERE status = '待付款' AND created_at &lt;= #{cutoff} ORDER BY id LIMIT 100
     </select>
 
-    <select id="findBySellerId" resultType="com.example.demo.entity.Order">
-        SELECT <include refid="cols"/> FROM orders
-        WHERE seller_id = #{sellerId}
-        ORDER BY created_at DESC, id DESC
-    </select>
 
-    <select id="findAll" resultType="com.example.demo.entity.Order">
-        SELECT <include refid="cols"/> FROM orders
-        ORDER BY created_at DESC, id DESC
-    </select>
 
+
+    <select id="findBuyerPage" resultType="com.example.demo.entity.Order">
+        SELECT <include refid="cols"/> FROM orders WHERE buyer_id=#{buyerId}
+        ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="findSellerPage" resultType="com.example.demo.entity.Order">
+        SELECT <include refid="cols"/> FROM orders WHERE seller_id=#{sellerId}
+        ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <sql id="adminFilters">
+      <where>
+        <if test="status != null and status != ''">AND status=#{status}</if>
+        <if test="kw != null and kw != ''">
+            AND (CAST(id AS CHAR)=#{kw}
+                 OR goods_title LIKE CONCAT(REPLACE(REPLACE(REPLACE(#{kw}, '!', '!!'), '%', '!%'), '_', '!_'),'%') ESCAPE '!'
+                 OR buyer_name LIKE CONCAT(REPLACE(REPLACE(REPLACE(#{kw}, '!', '!!'), '%', '!%'), '_', '!_'),'%') ESCAPE '!')
+        </if>
+      </where>
+    </sql>
+    <select id="searchAdminPage" resultType="com.example.demo.entity.Order">
+        SELECT <include refid="cols"/> FROM orders <include refid="adminFilters"/>
+        ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="countAdmin" resultType="long">SELECT COUNT(*) FROM orders <include refid="adminFilters"/></select>
+    <update id="updateTransition">
+        UPDATE orders SET status=#{order.status},escrow_status=#{order.escrowStatus},paid_at=#{order.paidAt},settled_at=#{order.settledAt},refund_origin_status=#{order.refundOriginStatus},dispute_origin_status=#{order.disputeOriginStatus}
+        WHERE id=#{order.id} AND status=#{expected}
+    </update>
+    <select id="findLegacyPrivateIds" resultType="long">
+       SELECT id FROM orders WHERE shipping_data_version=0
+         AND (receiver IS NOT NULL OR phone IS NOT NULL OR address IS NOT NULL)
+       ORDER BY id LIMIT 200
+    </select>
+    <update id="updatePrivate">
+        UPDATE orders SET receiver=#{receiver},phone=#{phone},address=#{address},shipping_data_version=1 WHERE id=#{id}
+    </update>
+    <update id="purgeTerminalPrivate">
+        UPDATE orders SET receiver=NULL,phone=NULL,address=NULL
+        WHERE status IN ('已完成','已退款','已取消')
+          AND COALESCE(settled_at,created_at) &lt; #{cutoff}
+          AND (receiver IS NOT NULL OR phone IS NOT NULL OR address IS NOT NULL)
+        LIMIT 500
+    </update>
+    <select id="existsOrderImageForActor" resultType="boolean">
+      SELECT EXISTS(SELECT 1 FROM orders WHERE goods_image=#{url} AND (buyer_id=#{actorId} OR seller_id=#{actorId}))
+    </select>
+    <select id="findReferencedOrderImageUrls" resultType="string">
+      SELECT DISTINCT goods_image FROM orders WHERE goods_image IN
+      <foreach collection="urls" item="url" open="(" separator="," close=")">#{url}</foreach>
+    </select>
+    <select id="existsOrderImage" resultType="boolean">
+      SELECT EXISTS(SELECT 1 FROM orders WHERE goods_image=#{url})
+    </select>
+    <select id="existsParticipant" resultType="boolean">
+      SELECT EXISTS(SELECT 1 FROM orders WHERE goods_id=#{goodsId} AND (buyer_id=#{actorId} OR seller_id=#{actorId}))
+    </select>
+    <select id="countRecentPendingByBuyer" resultType="int">
+        SELECT COUNT(*) FROM orders WHERE buyer_id=#{buyerId} AND status='待付款'
+    </select>
+    <select id="countRecentBuyerSeller" resultType="int">
+        SELECT COUNT(*) FROM orders WHERE buyer_id=#{buyerId} AND seller_id=#{sellerId}
+        AND created_at &gt;=#{cutoff} AND status='已完成'
+    </select>
     <insert id="insert" parameterType="com.example.demo.entity.Order" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO orders (goods_id, goods_title, goods_price, goods_image, buyer_id, buyer_name,
                             seller_id, receiver, phone, address, status, escrow_status,
-                            paid_at, settled_at, created_at)
+                            paid_at, settled_at, created_at, refund_origin_status, dispute_origin_status, shipping_data_version)
         VALUES (#{goodsId}, #{goodsTitle}, #{goodsPrice}, #{goodsImage}, #{buyerId}, #{buyerName},
                 #{sellerId}, #{receiver}, #{phone}, #{address}, #{status}, #{escrowStatus},
-                #{paidAt}, #{settledAt}, #{createdAt})
+                #{paidAt}, #{settledAt}, #{createdAt},#{refundOriginStatus},#{disputeOriginStatus},#{shippingDataVersion})
     </insert>
 
     <update id="update" parameterType="com.example.demo.entity.Order">

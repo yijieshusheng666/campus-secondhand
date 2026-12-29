@@ -38,6 +38,10 @@ import com.example.demo.service.AiClient;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
 import com.example.demo.web.UploadPaths;
+import com.example.demo.web.SafeImages;
+import com.example.demo.web.PageBounds;
+import com.example.demo.service.GoodsIndexSync;
+import com.example.demo.mapper.OrderMapper;
 
 /**
  * 商品模块：浏览 / 详情 / 我的商品 / 发布 / 编辑 / 上下架。
@@ -51,6 +55,7 @@ public class GoodsController {
 
     private static final Logger logger = LoggerFactory.getLogger(GoodsController.class);
 
+    private static final Set<String> BLOCK_WORDS = Set.of("香烟", "电子烟", "烟弹", "烟油", "打火机油", "白酒", "洋酒", "啤酒", "处方药", "麻醉药", "安眠药", "笑气", "管制刀具", "弹簧刀", "甩棍", "防狼喷雾", "电击器", "仿真枪", "弩", "假证", "假学生证", "代写论文", "代考", "刷单", "刷好评", "兼职日结", "日结兼职", "返利", "高额返现", "先付定金再", "垫付", "代收货款", "免密支付", "扫码付款", "加微信转账", "低价出iPhone", "白条套现", "花呗套现", "洗白");
     private static final int MAX_TITLE = 80;
     private static final int MAX_DESCRIPTION = 1000;
     private static final int MAX_COURSE_CODE = 40;
@@ -60,7 +65,7 @@ public class GoodsController {
      * 落盘文件名只可能是 {@code UUID.已知后缀}，避免同源存储型 XSS 与路径穿越。
      */
     private static final Set<String> ALLOWED_IMAGE_EXT =
-            Set.of("jpg", "jpeg", "png", "webp", "gif");
+            Set.of("jpg", "jpeg", "png", "gif");
 
     @Autowired
     private GoodsMapper goodsMapper;
@@ -73,18 +78,25 @@ public class GoodsController {
 
     @Autowired
     private AiClient aiClient;
+    @Autowired private GoodsIndexSync index;
+    @Autowired private OrderMapper orders;
+    @Autowired
+    private org.springframework.transaction.support.TransactionTemplate tx;
 
     // 前台商品列表：只返回「在售」，支持分类、关键词（标题/分类/描述/课程号）
     @GetMapping
     public List<Goods> list(@RequestParam(required = false) String category,
-                            @RequestParam(required = false) String keyword) {
-        return goodsMapper.findAvailable(category, keyword);
+                            @RequestParam(required = false) String keyword,
+                            @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="50") int size) {
+        PageBounds b=PageBounds.of(page,size);
+        return goodsMapper.findAvailablePage(PageBounds.keyword(category),PageBounds.keyword(keyword),b.size(),b.offset());
     }
 
     // 我发布的商品：包含全部状态，供个人中心管理（待审核 / 在售 / 已下架 / 已售 / 未通过）
     @GetMapping("/mine")
-    public List<Goods> mine() {
-        return goodsMapper.findByUserId(AuthContext.requireUserId());
+    public List<Goods> mine(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size) {
+        PageBounds b=PageBounds.of(page,size);
+        return goodsMapper.findMinePage(AuthContext.requireUserId(),b.size(),b.offset());
     }
 
     // 商品详情：订单、消息、个人中心都靠 id 取，不限制状态
@@ -94,12 +106,16 @@ public class GoodsController {
         if (goods == null) {
             return ResponseEntity.notFound().build();
         }
+        if (!Goods.STATUS_ON_SALE.equals(goods.getStatus()) && !AuthContext.isAdmin()
+            && !java.util.Objects.equals(AuthContext.userIdOrNull(), goods.getUserId())) {
+            // Order parties have an immutable order snapshot; unpublished edits remain private.
+            return ResponseEntity.notFound().build();
+        }
         return ResponseEntity.ok(goods);
     }
 
     // 发布商品（带图片上传）：进入「待审核」，管理员通过后才在首页展示
     @PostMapping
-    @Transactional
     public ResponseEntity<Map<String, Object>> create(
             @RequestParam String title,
             @RequestParam String category,
@@ -107,6 +123,8 @@ public class GoodsController {
             @RequestParam String description,
             @RequestParam(value = "courseCode", required = false) String courseCode,
             @RequestParam(value = "images", required = false) MultipartFile[] images) {
+        List<String> uploaded=new ArrayList<>();
+        boolean committed=false;
         try {
             Long userId = AuthContext.requireUserId();
             String cleanTitle = title == null ? "" : title.trim();
@@ -129,8 +147,9 @@ public class GoodsController {
                 return ResponseEntity.badRequest().body(rejected);
             }
 
-            // 先校验图片后缀并落盘，再写数据库，避免半成品商品记录
-            List<String> imageUrls = storeImages(images);
+            // Media decode and AI HTTP run outside the DB transaction.
+            storeImages(images,uploaded);
+            ResponseEntity<Map<String,Object>> response=tx.execute(status -> {
 
             Goods goods = new Goods();
             goods.setTitle(cleanTitle);
@@ -144,10 +163,10 @@ public class GoodsController {
             goods.setCreatedAt(LocalDateTime.now());
             goodsMapper.insert(goods);
 
-            for (String url : imageUrls) {
+            for (String name : uploaded) {
                 GoodsImage gi = new GoodsImage();
                 gi.setGoodsId(goods.getId());
-                gi.setImageUrl(url);
+                gi.setImageUrl("/uploads/"+name);
                 goodsImageMapper.insert(gi);
             }
 
@@ -155,19 +174,23 @@ public class GoodsController {
             body.put("success", true);
             body.put("goodsId", goods.getId());
             body.put("status", Goods.STATUS_PENDING);
-            body.put("message", "发布成功，等待管理员审核");
+            body.put("message", check == null ? "AI审核暂不可用，已进入人工审核，不会自动上架" : "发布成功，等待管理员审核");
             return ResponseEntity.ok(body);
+            });
+            committed=true;
+            return response;
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(ApiResponses.fail(e.getMessage()));
         } catch (Exception e) {
             logger.warn("发布商品失败 userId={}", AuthContext.userIdOrNull(), e);
             return ResponseEntity.badRequest().body(ApiResponses.fail("发布失败，请稍后重试"));
+        } finally {
+            if(!committed) for(String name:uploaded)SafeImages.delete(UploadPaths.dir().toPath(),name);
         }
     }
 
     // 编辑商品：只有作者本人可以改；修改后重新进入「待审核」，需管理员再次审核
     @PutMapping("/{id}")
-    @Transactional
     public ResponseEntity<Map<String, Object>> update(@PathVariable Long id,
                                                       @RequestBody Map<String, Object> body) {
         try {
@@ -179,7 +202,7 @@ public class GoodsController {
             if (!userId.equals(goods.getUserId())) {
                 return ResponseEntity.status(403).body(ApiResponses.fail("只能编辑自己发布的商品"));
             }
-            if (Goods.STATUS_SOLD.equals(goods.getStatus())) {
+            if (Goods.STATUS_SOLD.equals(goods.getStatus()) || Goods.STATUS_RESERVED.equals(goods.getStatus())) {
                 return ResponseEntity.badRequest().body(ApiResponses.fail("已售出的商品不能编辑"));
             }
 
@@ -203,19 +226,26 @@ public class GoodsController {
                 return ResponseEntity.badRequest().body(rejected);
             }
 
-            goods.setTitle(title);
-            goods.setCategory(category);
-            goods.setPrice(price);
-            goods.setDescription(description);
-            goods.setCourseCode(courseCode.isEmpty() ? null : courseCode);
+            return tx.execute(status -> {
+            goodsMapper.lockById(id);
+            Goods fresh = goodsMapper.findById(id);
+            if (fresh == null || !userId.equals(fresh.getUserId()) || Goods.STATUS_RESERVED.equals(fresh.getStatus()) || Goods.STATUS_SOLD.equals(fresh.getStatus()))
+                return ResponseEntity.status(409).body(ApiResponses.fail("商品状态已变化"));
+            fresh.setTitle(title);
+            fresh.setCategory(category);
+            fresh.setPrice(price);
+            fresh.setDescription(description);
+            fresh.setCourseCode(courseCode.isEmpty() ? null : courseCode);
             // 修改后重新进入审核，防止绕过审核直接上架违规内容
-            goods.setStatus(Goods.STATUS_PENDING);
-            goods.setRejectReason(null);
-            goodsMapper.update(goods);
+            fresh.setStatus(Goods.STATUS_PENDING);
+            fresh.setRejectReason(null);
+            goodsMapper.update(fresh);
+            index.enqueue(id);
 
             Map<String, Object> result = ApiResponses.ok("修改成功，商品需重新审核后上架");
             result.put("status", Goods.STATUS_PENDING);
             return ResponseEntity.ok(result);
+            });
         } catch (Exception e) {
             logger.warn("编辑商品失败 id={}", id, e);
             return ResponseEntity.badRequest().body(ApiResponses.fail("编辑失败，请稍后重试"));
@@ -227,6 +257,7 @@ public class GoodsController {
     @Transactional
     public ResponseEntity<Map<String, Object>> changeStatus(@PathVariable Long id,
                                                             @RequestBody Map<String, Object> body) {
+        goodsMapper.lockById(id);
         Goods goods = goodsMapper.findById(id);
         if (goods == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("商品不存在"));
@@ -253,8 +284,9 @@ public class GoodsController {
             }
         }
 
-        goods.setStatus(target);
-        goodsMapper.update(goods);
+        if(goodsMapper.changeStatus(id,current,target)!=1)
+            return ResponseEntity.status(409).body(ApiResponses.fail("商品状态发生变化，请刷新"));
+        index.enqueue(id);
         return ResponseEntity.ok(ApiResponses.ok(
                 Goods.STATUS_OFF.equals(target) ? "商品已下架" : "商品已重新上架"));
     }
@@ -262,6 +294,8 @@ public class GoodsController {
     /** 发布 / 编辑共用的字段校验，返回错误文案或 null。 */
     private String validateFields(String title, String category, BigDecimal price,
                                   String description, String courseCode) {
+        if (BLOCK_WORDS.stream().anyMatch(title::contains) || BLOCK_WORDS.stream().anyMatch(word -> affirmativelyMentions(description,word)))
+            return "包含平台禁止交易的内容";
         if (title.isEmpty()) {
             return "请填写商品标题";
         }
@@ -275,8 +309,8 @@ public class GoodsController {
         if (existing == null) {
             return "商品分类不存在，请刷新页面后重新选择";
         }
-        if (price == null || price.compareTo(BigDecimal.ZERO) < 0) {
-            return "请填写正确的价格（不能小于 0）";
+        if (price == null || price.compareTo(BigDecimal.ZERO) < 0 || price.compareTo(new BigDecimal("10000000"))>0 || price.stripTrailingZeros().scale()>2) {
+            return "价格应在 0 到 10000000 元内且最多两位小数";
         }
         if (description.isEmpty()) {
             return "请填写商品描述";
@@ -290,38 +324,26 @@ public class GoodsController {
         return null;
     }
 
-    /**
-     * 校验图片后缀并保存到上传目录，返回可访问的 URL 列表。
-     * 校验失败抛 IllegalArgumentException（由调用方转成 400）。
-     */
-    private List<String> storeImages(MultipartFile[] images) throws Exception {
-        List<String> urls = new ArrayList<>();
-        if (images == null) {
-            return urls;
+    /** Explicitly negated risk descriptions can proceed to human review, never straight to listing. */
+    private boolean affirmativelyMentions(String text,String word) {
+        int start=0;
+        while((start=text.indexOf(word,start))>=0) {
+            String prefix=text.substring(Math.max(0,start-6),start);
+            if(!prefix.matches("(?s).*(拒绝|不接受|不支持|禁止|请勿|不要|不出售|不含|没有)\\s*$"))return true;
+            start+=word.length();
         }
-        // 先全部校验，避免写了一半文件才发现格式不对
-        List<String> suffixes = new ArrayList<>();
-        for (MultipartFile image : images) {
-            if (image == null || image.isEmpty()) {
-                continue;
-            }
-            String original = image.getOriginalFilename();
-            String suffix = original == null ? null : StringUtils.getFilenameExtension(original);
-            if (suffix == null || !ALLOWED_IMAGE_EXT.contains(suffix.toLowerCase())) {
-                throw new IllegalArgumentException("图片只支持 jpg / png / webp / gif 格式");
-            }
-            suffixes.add(suffix.toLowerCase());
+        return false;
+    }
+
+    private void storeImages(MultipartFile[] images,List<String> names) throws Exception {
+        if(images==null)return;
+        if(images.length>6)throw new IllegalArgumentException("最多上传6张图片");
+        long total=0;
+        for(MultipartFile image:images) {
+            if(image==null||image.isEmpty())continue;
+            total+=image.getSize();
+            if(total>9L*1024*1024)throw new IllegalArgumentException("图片总大小不能超过9MB");
+            names.add(SafeImages.store(image,UploadPaths.ensureDir().toPath()).name());
         }
-        int index = 0;
-        for (MultipartFile image : images) {
-            if (image == null || image.isEmpty()) {
-                continue;
-            }
-            String filename = UUID.randomUUID() + "." + suffixes.get(index++);
-            File saved = new File(UploadPaths.ensureDir(), filename);
-            image.transferTo(saved);
-            urls.add("/uploads/" + filename);
-        }
-        return urls;
     }
 }

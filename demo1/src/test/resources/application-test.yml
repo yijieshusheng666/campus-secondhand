@@ -1,0 +1,21 @@
+spring:
+  datasource:
+    url: ${CAMPUS_TEST_DB_URL:}
+    username: ${CAMPUS_TEST_DB_USER:}
+    password: ${CAMPUS_TEST_DB_PASSWORD:}
+  flyway:
+    clean-disabled: true
+  sql:
+    init:
+      mode: never
+app:
+  auth:
+    secret: test-only-secret-with-32-plus-characters
+    cookie-secure: false
+  bootstrap:
+    demo: false
+  order:
+    data-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+ai:
+  ops:
+    token: test-only-internal-token-not-used-in-prod

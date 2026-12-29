@@ -37,6 +37,7 @@ public class CategoryController {
 
     @Autowired
     private GoodsMapper goodsMapper;
+    @Autowired private com.example.demo.service.GoodsIndexSync index;
 
     // 前台：首页分类胶囊 / 发布页下拉框都从这里读取，不再写死在前端
     @GetMapping("/categories")
@@ -47,6 +48,7 @@ public class CategoryController {
     @PostMapping("/admin/categories")
     @Transactional
     public ResponseEntity<?> create(@RequestBody Map<String, Object> body) {
+        categoryMapper.lockAllIds();
         String name = RequestUtils.textOf(body, "name");
         String emoji = RequestUtils.textOf(body, "emoji");
         Integer sortOrder = RequestUtils.intOf(body, "sortOrder");
@@ -74,6 +76,7 @@ public class CategoryController {
     @PutMapping("/admin/categories/{id}")
     @Transactional
     public ResponseEntity<?> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        categoryMapper.lockAllIds();
         Category category = categoryMapper.findById(id);
         if (category == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("分类不存在"));
@@ -91,23 +94,21 @@ public class CategoryController {
         }
 
         String oldName = category.getName();
-        if (!oldName.equals(newName)) {
-            // 分类名是商品 / 求购里存的值：改名时同步更新，避免出现查不到的“孤儿分类”
-            goodsMapper.updateCategoryName(oldName, newName);
-            categoryMapper.updateWantedCategory(oldName, newName);
-        }
+        // FK ON UPDATE CASCADE preserves references atomically.
         category.setName(newName);
         category.setEmoji(emoji.isEmpty() ? "📦" : emoji);
         if (sortOrder != null) {
             category.setSortOrder(sortOrder);
         }
         categoryMapper.update(category);
+        if(!oldName.equals(newName))index.enqueueCategory(newName);
         return ResponseEntity.ok(ApiResponses.ok("分类已更新"));
     }
 
     @DeleteMapping("/admin/categories/{id}")
     @Transactional
     public ResponseEntity<?> delete(@PathVariable Long id) {
+        categoryMapper.lockAllIds();
         Category category = categoryMapper.findById(id);
         if (category == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("分类不存在"));
@@ -117,6 +118,7 @@ public class CategoryController {
             return ResponseEntity.badRequest().body(ApiResponses.fail(
                     "该分类下还有 " + goodsCount + " 件商品，不能删除"));
         }
+        if(categoryMapper.countWantedByCategory(category.getName())>0)return ResponseEntity.badRequest().body(ApiResponses.fail("该分类仍有求购记录，不能删除"));
         if (categoryMapper.countAll() <= 1) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("至少保留一个商品分类"));
         }

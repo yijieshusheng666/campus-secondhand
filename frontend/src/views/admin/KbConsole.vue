@@ -13,7 +13,8 @@
  */
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import request from '../../api'
+import request, { friendlyError } from '../../api'
+import PageNav from '../../components/PageNav.vue'
 import { pct } from '../../utils/format'
 
 // 重建索引要重算全部条目的向量，是最慢的一个接口（条数多时可达分钟级），
@@ -37,7 +38,7 @@ const statCards = computed(() => {
   if (!s) return []
   return [
     { label: '问答总量', value: s.total ?? 0, hint: '累计提问次数' },
-    { label: '回答成功率', value: pct(s.successRate), hint: `已答 ${s.answered ?? 0} 次` },
+    { label: '非拒答占比', value: pct(s.successRate), hint: `已答 ${s.answered ?? 0} 次` },
     { label: '拒答次数', value: s.refused ?? 0, hint: `拒答率 ${pct(s.refuseRate)}` },
     { label: '知识条目', value: s.knowledgeCount ?? 0, hint: `${s.embeddingMode || '-'} 索引 · 阈值 ${s.refuseThreshold ?? '-'}` }
   ]
@@ -70,6 +71,8 @@ const MISSES_CSV = `${OPS_ABS}/stats/misses.csv`
 // ---- 知识条目 ----
 const entries = ref([])
 const entriesLoading = ref(false)
+const entriesPage = ref(1), entriesTotal = ref(null), ENTRIES_SIZE = 100
+let entriesSequence = 0
 const filterShard = ref('')
 const filterKw = ref('')
 
@@ -102,18 +105,22 @@ async function loadTopQuestions() {
   } catch (e) { topQuestions.value = [] }
 }
 
-async function loadEntries() {
+async function loadEntries(next = 1) {
+  const run = ++entriesSequence
+  entriesPage.value = typeof next === 'number' ? next : 1
   entriesLoading.value = true
   try {
-    const params = {}
+    const params = { limit:ENTRIES_SIZE, offset:(entriesPage.value - 1)*ENTRIES_SIZE }
     if (filterShard.value) params.shard = filterShard.value
     if (filterKw.value.trim()) params.q = filterKw.value.trim()
     const { data } = await request.get(`${OPS}/kb/entries`, { params })
+    if (run !== entriesSequence) return
     entries.value = data.data || []
+    entriesTotal.value = Number.isFinite(data.total) ? data.total : null
   } catch (e) {
-    entries.value = []
+    if (run === entriesSequence) entries.value = []
   } finally {
-    entriesLoading.value = false
+    if (run === entriesSequence) entriesLoading.value = false
   }
 }
 
@@ -156,7 +163,7 @@ function handlePreviewEdit() {
 }
 
 async function save() {
-  if (!form.title.trim()) return ElMessage.warning('标题不能为空')
+  if (!form.title.trim() || !form.content.trim()) return ElMessage.warning('标题和正文不能为空')
   saving.value = true
   try {
     const { data } = await request.post(`${OPS}/kb/entries`, {
@@ -176,7 +183,7 @@ async function save() {
       ElMessage.error(data.message || '保存失败')
     }
   } catch (e) {
-    // 请求层已统一提示
+    ElMessage.error(friendlyError(e?.response?.status,e?.response?.data,'知识条目保存失败'))
   } finally {
     saving.value = false
   }
@@ -194,7 +201,7 @@ async function remove(row) {
     } else {
       ElMessage.error(data.message || '删除失败')
     }
-  } catch (e) { /* 已提示 */ }
+  } catch (e) { ElMessage.error(friendlyError(e?.response?.status,e?.response?.data,'操作失败，请稍后重试')) }
 }
 
 async function reindex() {
@@ -202,11 +209,11 @@ async function reindex() {
     const { data } = await request.post(`${OPS}/kb/reindex`, null, { timeout: REINDEX_TIMEOUT })
     if (data.success) ElMessage.success(data.message || '索引已重建')
     else ElMessage.error(data.message || '重建失败')
-  } catch (e) { /* 已提示 */ }
+  } catch (e) { ElMessage.error(friendlyError(e?.response?.status,e?.response?.data,'操作失败，请稍后重试')) }
 }
 
 function exportCsv() {
-  window.open(`${OPS_ABS}/kb/entries.csv`, '_blank')
+  window.open(`${OPS_ABS}/kb/entries.csv`, '_blank', 'noopener,noreferrer')
 }
 
 // 预览状态。和商品/订单详情同理：知识正文常常很长，用 ElMessageBox.alert 会被折成一整段，
@@ -230,7 +237,7 @@ onMounted(refreshAll)
       show-icon
       :closable="false"
       title="AI 服务不可用"
-      description="请先启动 ai-service（8000 端口），本页所有数据都来自 AI 服务。"
+      description="暂时无法读取知识运营数据，请稍后刷新。"
       class="mb"
     />
 
@@ -311,6 +318,7 @@ onMounted(refreshAll)
               </template>
             </el-table-column>
           </el-table>
+          <PageNav :page="entriesPage" :size="ENTRIES_SIZE" :count="entries.length" :has-next="entriesTotal === null ? undefined : entriesPage * ENTRIES_SIZE < entriesTotal" :loading="entriesLoading" @change="loadEntries" />
         </el-tab-pane>
       </el-tabs>
     </el-card>
@@ -343,7 +351,7 @@ onMounted(refreshAll)
       <div class="kb-form">
         <el-input v-model="form.title" placeholder="标题：用户会怎么问，就怎么写" maxlength="60" />
 
-        <el-select v-model="form.shard" placeholder="选择分片" class="kb-shard">
+        <el-select v-model="form.shard" :disabled="!!form.id" placeholder="选择分片" class="kb-shard">
           <el-option v-for="s in shardOptions" :key="s.shard"
                      :label="s.count === undefined ? s.name : `${s.name}（${s.count}）`"
                      :value="s.shard" />

@@ -8,3 +8,4 @@ jieba
 scikit-learn
 python-dotenv
 pytest
+Pillow>=10.4

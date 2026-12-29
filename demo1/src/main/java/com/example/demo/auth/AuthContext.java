@@ -21,6 +21,8 @@ public final class AuthContext {
         CURRENT.remove();
     }
 
+    public static AuthUser userOrNull() { return CURRENT.get(); }
+
     /** 未登录返回 null。白名单接口用它做「登录了就走个人化、没登录就跳过」。 */
     public static Long userIdOrNull() {
         AuthUser user = CURRENT.get();

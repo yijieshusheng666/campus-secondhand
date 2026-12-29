@@ -10,32 +10,42 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import request from '../../api'
+import request, { friendlyError } from '../../api'
+import PageNav from '../../components/PageNav.vue'
+import { validStrongPassword } from '../../utils/sessionPolicy'
 import { avatarUrl } from '../../avatars'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 
 const currentUser = useCurrentUser()
 const rows = ref([])
 const loading = ref(false)
+const PAGE_SIZE = 30
+const page = ref(1), total = ref(null)
+const acting = ref(false)
+let sequence = 0
 const kw = ref('')
 const role = ref('')
 const verified = ref('')
 const detailVisible = ref(false)
 const detailRow = ref(null)
 
-async function load() {
+async function load(next = 1) {
+  const run = ++sequence
+  page.value = typeof next === 'number' ? next : 1
   loading.value = true
   try {
-    const params = {}
+    const params = { page: page.value, size: PAGE_SIZE }
     if (kw.value.trim()) params.kw = kw.value.trim()
     if (role.value) params.role = role.value
     if (verified.value !== '') params.verified = verified.value
     const { data } = await request.get('/admin/users', { params })
+    if (run !== sequence) return
     rows.value = data.data || []
+    total.value = Number.isFinite(data.total) ? data.total : null
   } catch (e) {
-    rows.value = []
+    if (run === sequence) rows.value = []
   } finally {
-    loading.value = false
+    if (run === sequence) loading.value = false
   }
 }
 
@@ -48,7 +58,7 @@ const stats = computed(() => {
 })
 
 function errorMessage(e, fallback) {
-  return e?.response?.data?.message || fallback
+  return friendlyError(e?.response?.status, e?.response?.data, fallback)
 }
 
 async function changeRole(row) {
@@ -92,18 +102,49 @@ async function toggleEnabled(row) {
 }
 
 async function resetPassword(row) {
+  let password
   try {
-    await ElMessageBox.confirm(`确定将「${row.username}」的密码重置为 123456 吗？`, '重置密码', { type: 'warning' })
+    const { value } = await ElMessageBox.prompt(
+      '输入独立的12–64位临时强密码（字母和数字）。重置后旧会话立即失效，用户首次登录须改密；请通过可信渠道告知当事人。',
+      '重置密码', {
+        inputType: 'password', confirmButtonText: '重置', cancelButtonText: '取消',
+        inputValidator: value => validStrongPassword(value) || '密码须满足强度和长度要求'
+      })
+    password = value
   } catch { return }
   try {
-    const { data } = await request.post(`/admin/users/${row.id}/reset-password`)
-    if (data.success) ElMessage.success(data.message || '密码已重置')
-    else ElMessage.error(data.message || '操作失败')
+    const { data } = await request.post('/admin/users/' + row.id + '/reset-password', { password })
+    if (data.success) ElMessage.success('密码已重置，首次登录需要改密')
+    else ElMessage.error('密码重置失败')
   } catch (e) {
-    ElMessage.error(errorMessage(e, '操作失败，请稍后重试'))
-  }
+    ElMessage.error(errorMessage(e, '重置失败，请稍后重试'))
+  } finally { password = '' }
 }
 
+function verificationLabel(row) {
+  return row?.verified ? '已实名' : row?.verificationStatus === 'PENDING' ? '待人工核验'
+    : row?.verificationStatus === 'REJECTED' ? '核验未通过' : '未实名'
+}
+
+async function verifyIdentity(row, approved) {
+  if (acting.value) return
+  let reference
+  try {
+    const { value } = await ElMessageBox.prompt(
+      approved ? '请先独立核对真实姓名、学号及校方权威记录。填写可追溯的证据编号，不要粘贴证件图片或无关个人信息。'
+        : '填写核验不通过的可追溯参考编号或原因。不接受无依据的实名认证。',
+      approved ? '人工核验通过' : '核验驳回',
+      { inputPlaceholder: '校方核验记录编号 / 原因', inputValidator: v => (!!v?.trim() && v.trim().length <= 200) || '请填写1–200字的记录编号或原因' })
+    reference = value.trim()
+  } catch { return }
+  acting.value = true
+  try {
+    const { data } = await request.put('/admin/users/' + row.id + '/verification', { approved, evidenceReference: reference })
+    if (data.success) { ElMessage.success('核验结果已记录'); detailVisible.value = false; await load(page.value) }
+    else ElMessage.error('核验操作失败')
+  } catch (e) { ElMessage.error(errorMessage(e, '核验操作失败')) }
+  finally { acting.value = false }
+}
 // 见 GoodsManage 的 preview()：MessageBox 不处理换行，长文本会塌成一段并触发抖动，
 // 结构化字段用 el-descriptions 呈现更稳也更好读。
 function detail(row) {
@@ -129,7 +170,7 @@ onMounted(load)
       <el-card shadow="never" class="stat-card">
         <div class="stat-value">{{ stats.total }}</div>
         <div class="stat-label">当前结果</div>
-        <div class="stat-hint">按筛选条件统计</div>
+        <div class="stat-hint">当前页统计</div>
       </el-card>
       <el-card shadow="never" class="stat-card">
         <div class="stat-value">{{ stats.verified }}</div>
@@ -144,13 +185,13 @@ onMounted(load)
       <el-card shadow="never" class="stat-card">
         <div class="stat-value">{{ stats.disabled }}</div>
         <div class="stat-label">已禁用</div>
-        <div class="stat-hint">按筛选条件统计</div>
+        <div class="stat-hint">当前页统计</div>
       </el-card>
     </div>
 
     <el-alert type="info" show-icon :closable="false" class="mb"
       title="操作立即生效"
-      description="禁用账号后该用户无法登录，已签发的登录令牌也会立即失效；修改角色后权限立即生效；重置密码后默认口令为 123456。"
+      description="禁用账号后该用户无法登录，已签发的登录令牌也会立即失效；修改角色后权限立即生效；重置密码需独立强密码且首次登录改密；实名认证仅允许依据真实校方材料进行人工核验。"
     />
 
     <el-card shadow="never">
@@ -168,7 +209,7 @@ onMounted(load)
         <el-button @click="load">查询</el-button>
         <el-button text @click="reset">重置</el-button>
         <span class="grow" />
-        <span class="count">共 {{ rows.length }} 条</span>
+        <span class="count">{{ total === null ? '本页 ' + rows.length + ' 条' : '筛选后 ' + total + ' 条' }}</span>
       </div>
 
       <div class="table-wrap">
@@ -189,7 +230,7 @@ onMounted(load)
           <el-table-column label="实名" width="130">
             <template #default="{ row }">
               <el-tag size="small" :type="row.verified ? 'success' : 'info'">
-                {{ row.verified ? '已实名' : '未实名' }}
+                {{ verificationLabel(row) }}
               </el-tag>
               <span v-if="row.realNameMasked" class="mask">{{ row.realNameMasked }}</span>
             </template>
@@ -220,11 +261,13 @@ onMounted(load)
                 :disabled="row.id === currentUser?.id" @click="toggleEnabled(row)">
                 {{ row.enabled ? '禁用' : '启用' }}
               </el-button>
-              <el-button size="small" text type="warning" @click="resetPassword(row)">重置密码</el-button>
+              <el-button size="small" text type="warning" :disabled="row.id === currentUser?.id" @click="resetPassword(row)">重置密码</el-button>
+              <el-button v-if="row.verificationStatus === 'PENDING'" size="small" text type="primary" @click="detail(row)">核验申请</el-button>
             </template>
           </el-table-column>
         </el-table>
       </div>
+      <PageNav :page="page" :size="PAGE_SIZE" :count="rows.length" :has-next="total === null ? undefined : page * PAGE_SIZE < total" :loading="loading" @change="load" />
     </el-card>
   </div>
 
@@ -234,10 +277,11 @@ onMounted(load)
         <el-descriptions-item label="学号">{{ detailRow.stuid || '—' }}</el-descriptions-item>
         <el-descriptions-item label="实名">
           <el-tag size="small" :type="detailRow.verified ? 'success' : 'info'">
-            {{ detailRow.verified ? '已实名' : '未实名' }}
+            {{ verificationLabel(detailRow) }}
           </el-tag>
           <span v-if="detailRow.realNameMasked" class="mask">{{ detailRow.realNameMasked }}</span>
         </el-descriptions-item>
+        <el-descriptions-item v-if="detailRow.verificationStatus === 'PENDING' && detailRow.realName" label="待核验姓名">{{ detailRow.realName }}</el-descriptions-item>
         <el-descriptions-item label="角色">
           {{ detailRow.role === 'admin' ? '管理员' : '普通用户' }}
         </el-descriptions-item>
@@ -250,6 +294,10 @@ onMounted(load)
       </el-descriptions>
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
+        <template v-if="detailRow?.verificationStatus === 'PENDING'">
+          <el-button type="danger" plain :loading="acting" @click="verifyIdentity(detailRow, false)">驳回</el-button>
+          <el-button type="primary" :loading="acting" @click="verifyIdentity(detailRow, true)">人工核验通过</el-button>
+        </template>
       </template>
     </el-dialog>
 </template>

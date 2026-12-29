@@ -1,0 +1,164 @@
+package com.example.demo.auth;
+
+import static org.junit.jupiter.api.Assertions.*;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.math.BigDecimal;
+import java.util.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import com.example.demo.entity.Goods;
+import com.example.demo.entity.User;
+import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.mapper.UserMapper;
+
+/**
+ * Uses only a separately provisioned loopback campus_auth_test database. No cleanup of
+ * existing schemas, no external AI calls; unique synthetic test users make repeats safe.
+ */
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("test")
+@EnabledIfEnvironmentVariable(named="CAMPUS_AUTH_DB_URL",
+        matches="jdbc:mysql://(127\\.0\\.0\\.1|localhost):[0-9]+/campus_auth_test([?].*)?")
+class AuthDatabaseIntegrationTest {
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry r) {
+        r.add("spring.datasource.url",()->System.getenv("CAMPUS_AUTH_DB_URL"));
+        r.add("spring.datasource.username",()->System.getenv("CAMPUS_AUTH_DB_USER"));
+        r.add("spring.datasource.password",()->System.getenv("CAMPUS_AUTH_DB_PASSWORD"));
+        r.add("server.address",()->"127.0.0.1");
+        r.add("management.server.port",()->"0");
+        r.add("app.auth.secret",()->"disposable-auth-integration-secret-only-284961");
+        r.add("app.auth.cookie-secure",()->"false");
+        r.add("app.bootstrap.admin-stuid",()->"");r.add("app.bootstrap.admin-password",()->"");
+        r.add("app.bootstrap.demo",()->"false");
+        r.add("ai.service.url",()->"http://127.0.0.1:9");
+        r.add("ai.ops.token",()->"test-only-internal-key-12345678901234");
+        r.add("app.order.data-key",()->"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    }
+    @Autowired UserMapper users;
+    @Autowired GoodsMapper goods;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired PasswordEncoder passwords;
+    @Autowired ObjectMapper json;
+    @LocalServerPort int port;
+    private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
+    private static final String PASSWORD="Integration-audit-83624";
+    private static final String TEMP="Temporary-audit-197246";
+    private static final String REPLACEMENT="Updated-secret-728164";
+
+    private record Reply(int status,JsonNode json,String cookie) {}
+    private Reply call(String method,String path,String cookie,String payload,boolean form) throws Exception {
+        HttpRequest.Builder builder=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path)).timeout(Duration.ofSeconds(15));
+        if(cookie!=null)builder.header("Cookie",cookie);
+        if(!"GET".equals(method))builder.header("X-CSRF-Guard","1");
+        if(payload!=null)builder.header("Content-Type",form?"application/x-www-form-urlencoded":"application/json");
+        builder.method(method,payload==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(payload,StandardCharsets.UTF_8));
+        HttpResponse<String> response=http.send(builder.build(),HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        JsonNode body=response.body().isBlank()?json.nullNode():json.readTree(response.body());
+        return new Reply(response.statusCode(),body,response.headers().firstValue("Set-Cookie").orElse(""));
+    }
+    private static String enc(String text){return URLEncoder.encode(text,StandardCharsets.UTF_8);}
+    private static String sid(){return "audit"+UUID.randomUUID().toString().replace("-","").substring(0,10);}
+    private static String cookie(Reply login){
+        assertEquals(200,login.status());assertTrue(login.json().path("success").asBoolean());
+        assertFalse(login.json().has("token"));assertTrue(login.cookie().contains("HttpOnly"));
+        assertTrue(login.cookie().contains("SameSite=Strict"));
+        return login.cookie().substring(0,login.cookie().indexOf(';'));
+    }
+    private Reply login(String sid,String pwd) throws Exception {
+        return call("POST","/api/login",null,"stuid="+enc(sid)+"&password="+enc(pwd),true);
+    }
+    private Long register(String sid) throws Exception {
+        Reply result=call("POST","/api/register",null,"username=TestUser&stuid="+enc(sid)+"&password="+enc(PASSWORD),true);
+        assertEquals(200,result.status());assertTrue(result.json().path("success").asBoolean(),result.json().toString());
+        return result.json().path("userId").longValue();
+    }
+
+    @Test void cookieSessionIdentityAdminAuditAndMessagePagingAgainstMigratedMySql() throws Exception {
+        String buyerSid=sid(),sellerSid=sid(),adminSid=sid();
+        Long buyerId=register(buyerSid),sellerId=register(sellerSid);
+        User administrator=new User();administrator.setStuid(adminSid);administrator.setUsername("TestReviewer");
+        administrator.setPassword(passwords.encode(PASSWORD));administrator.setRole("admin");administrator.setEnabled(true);
+        administrator.setVerified(false);administrator.setCreatedAt(LocalDateTime.now());
+        assertEquals(1,users.insert(administrator));
+
+        String buyer=cookie(login(buyerSid,PASSWORD)),seller=cookie(login(sellerSid,PASSWORD));
+        String admin=cookie(login(adminSid,PASSWORD));
+        Reply me=call("GET","/api/auth/me",buyer,null,false);
+        assertEquals(buyerId.longValue(),me.json().path("user").path("id").longValue());
+        assertFalse(call("GET","/api/users/"+buyerId,null,null,false).json().has("stuid"));
+        assertFalse(call("GET","/api/users/"+buyerId,seller,null,false).json().has("stuid"));
+
+        Reply pending=call("POST","/api/user/verify",buyer,"{\"realName\":\"李四\",\"verified\":true}",false);
+        assertEquals(200,pending.status());
+        assertEquals("PENDING",pending.json().path("verificationStatus").asText());
+        assertFalse(pending.json().path("verified").asBoolean());
+        assertFalse(users.findById(buyerId).getVerified());
+        String decision="{\"approved\":true,\"evidenceReference\":\"TEST-SYNTHETIC-REGISTRAR-RECORD\"}";
+        assertEquals(403,call("PUT","/api/admin/users/"+buyerId+"/verification",seller,decision,false).status());
+        Reply approved=call("PUT","/api/admin/users/"+buyerId+"/verification",admin,decision,false);
+        assertEquals(200,approved.status(),approved.json().toString());
+        assertTrue(approved.json().path("success").asBoolean());
+        assertTrue(users.findById(buyerId).getVerified());
+        assertNotNull(users.findById(buyerId).getVerificationReviewedAt());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=? AND reviewer_id=?",
+                Integer.class,buyerId,administrator.getId()));
+        assertEquals(400,call("PUT","/api/admin/users/"+buyerId+"/verification",admin,decision,false).status());
+
+        Goods product=new Goods();product.setTitle("Auth-test synthetic item");product.setCategory("图书教材");
+        product.setPrice(new BigDecimal("1.00"));product.setDescription("Synthetic auth regression fixture");
+        product.setUserId(sellerId);product.setStatus(Goods.STATUS_ON_SALE);product.setCreatedAt(LocalDateTime.now());
+        assertEquals(1,goods.insert(product));
+
+        String first=json.writeValueAsString(Map.of("goodsId",product.getId(),"toUserId",sellerId,"content","test inquiry"));
+        String second=json.writeValueAsString(Map.of("goodsId",product.getId(),"toUserId",buyerId,"content","test response"));
+        String bad=json.writeValueAsString(Map.of("goodsId",product.getId(),"toUserId",administrator.getId(),"content","invalid relation"));
+        assertEquals(403,call("POST","/api/messages",buyer,bad,false).status());
+        assertEquals(403,call("POST","/api/messages",seller,second,false).status());
+        assertEquals(200,call("POST","/api/messages",buyer,first,false).status());
+        assertEquals(200,call("POST","/api/messages",seller,second,false).status());
+        Reply page=call("GET","/api/messages?goodsId="+product.getId()+"&peerId="+sellerId+"&size=1",buyer,null,false);
+        assertEquals(200,page.status(),page.json().toString());
+        assertEquals(1,page.json().size());assertEquals("test response",page.json().get(0).path("content").asText());
+        long before=page.json().get(0).path("id").longValue();
+        Reply earlier=call("GET","/api/messages?goodsId="+product.getId()+"&peerId="+sellerId+"&size=1&beforeId="+before,buyer,null,false);
+        assertEquals("test inquiry",earlier.json().get(0).path("content").asText());
+        Reply list=call("GET","/api/messages/conversations?page=1&size=1",buyer,null,false);
+        assertEquals(200,list.status(),list.json().toString());assertEquals(1,list.json().size());
+        assertEquals("test response",list.json().get(0).path("lastContent").asText(),list.json().toString());
+        assertEquals(sellerId.longValue(),list.json().get(0).path("peerId").longValue());
+
+        Reply reset=call("POST","/api/admin/users/"+buyerId+"/reset-password",admin,json.writeValueAsString(Map.of("password",TEMP)),false);
+        assertEquals(200,reset.status(),reset.json().toString());
+        assertFalse(reset.json().toString().contains(TEMP));assertTrue(users.findById(buyerId).getMustChangePassword());
+        assertEquals(401,call("GET","/api/auth/me",buyer,null,false).status());
+        Reply tempLogin=login(buyerSid,TEMP);
+        assertTrue(tempLogin.json().path("mustChangePassword").asBoolean());
+        String temporary=cookie(tempLogin);
+        assertEquals(403,call("GET","/api/goods/mine",temporary,null,false).status());
+        Reply changed=call("POST","/api/auth/change-password",temporary,
+                json.writeValueAsString(Map.of("currentPassword",TEMP,"newPassword",REPLACEMENT)),false);
+        assertEquals(200,changed.status(),changed.json().toString());
+        assertEquals(401,call("GET","/api/auth/me",temporary,null,false).status());
+        String fresh=cookie(login(buyerSid,REPLACEMENT));
+        assertEquals(200,call("GET","/api/auth/me",fresh,null,false).status());
+        Reply logout=call("POST","/api/auth/logout",fresh,null,false);
+        assertEquals(200,logout.status());assertTrue(logout.cookie().contains("Max-Age=0"));
+        assertEquals(401,call("GET","/api/auth/me",fresh,null,false).status());
+    }
+}

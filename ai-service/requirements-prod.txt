@@ -26,3 +26,4 @@ httpx
 jieba
 scikit-learn
 python-dotenv
+Pillow>=10.4

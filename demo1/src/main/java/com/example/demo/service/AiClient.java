@@ -1,314 +1,458 @@
 package com.example.demo.service;
 
-import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
-import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestTemplate;
-
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.example.demo.auth.AuthContext;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpMethod;
+import org.springframework.stereotype.Component;
 
-/**
- * 调用 Python AI 服务的客户端。
- * 设计原则：任何异常都吞掉并返回空结果，AI 服务不可用时业务退化为关键词搜索。
- */
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Internal AI gateway: no client-supplied authentication/operator value leaves this service. */
 @Component
 public class AiClient {
+    private static final Logger log = LoggerFactory.getLogger(AiClient.class);
+    public static final int MAX_JSON_BYTES = 8 * 1024 * 1024;
+    private final Object indexMutationLock = new Object();
+    private static final int MAX_CSV_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_EVENT_CHARS = 128 * 1024;
+    private static final int MAX_STREAM_CHARS = 2 * 1024 * 1024;
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration JSON_TIMEOUT = Duration.ofSeconds(25);
+    private static final Duration STREAM_TIMEOUT = Duration.ofSeconds(120);
 
-    private static final Logger logger = LoggerFactory.getLogger(AiClient.class);
-
-    /** 客服问答注入的上下文条数：太多会把无关片段塞进 Prompt。 */
-    private static final int CHAT_TOP_K = 4;
-
-    private final RestTemplate restTemplate;
-    /**
-     * SSE 专用：读超时设为 0（永不超时）。
-     * 普通 JSON 调用要 25 秒上限防止 AI 服务卡死拖垮线程池；
-     * 但流式回答本身就可能长时间没有新数据（LLM 慢思考），
-     * 用同一个 25 秒会在回答中途被 SocketTimeout 掐断。
-     */
-    private final RestTemplate streamRestTemplate;
+    private final HttpClient client;
+    private final ScheduledExecutorService deadlines = Executors.newScheduledThreadPool(2, runnable -> {
+        Thread thread = new Thread(runnable, "ai-body-deadline");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final String baseUrl;
+    private final String opsToken;
 
-    public AiClient(@Value("${ai.service.url:http://localhost:8000}") String baseUrl) {
-        this.baseUrl = baseUrl;
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(2));
-        factory.setReadTimeout(Duration.ofSeconds(25));
-        this.restTemplate = new RestTemplate(factory);
-
-        SimpleClientHttpRequestFactory streamFactory = new SimpleClientHttpRequestFactory();
-        streamFactory.setConnectTimeout(Duration.ofSeconds(2));
-        streamFactory.setReadTimeout(Duration.ZERO);
-        this.streamRestTemplate = new RestTemplate(streamFactory);
+    public AiClient(@Value("${ai.service.url:http://localhost:8000}") String baseUrl,
+                    @Value("${ai.ops.token:}") String opsToken) {
+        URI base = URI.create(baseUrl);
+        if (!List.of("http", "https").contains(base.getScheme()) || base.getHost() == null
+                || base.getRawUserInfo() != null || base.getRawQuery() != null || base.getRawFragment() != null
+                || !(base.getPath().isEmpty() || "/".equals(base.getPath()))) {
+            throw new IllegalArgumentException("AI service URL must be an HTTP(S) origin");
+        }
+        this.baseUrl = baseUrl.replaceFirst("/+$", "");
+        this.opsToken = opsToken == null ? "" : opsToken.trim();
+        // Never allow an upstream redirect to forward the internal credential elsewhere.
+        // The internal Uvicorn endpoint serves HTTP/1.1. Cleartext h2c upgrade can
+        // make Uvicorn reject a POST body after its upgrade attempt; negotiate no upgrade.
+        this.client = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT)
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER).build();
     }
 
-    /** 语义搜索，返回 [{goodsId, score}]；失败返回空列表。 */
+    @PreDestroy
+    public void close() { deadlines.shutdownNow(); }
+
+    /** Sanitized failure; raw upstream error bodies must never be forwarded. */
+    public static final class RequestFailure extends RuntimeException {
+        private final int status;
+        public RequestFailure(int status, String message) { super(message); this.status = status; }
+        public int getStatus() { return status; }
+    }
+
+    private static RequestFailure statusFailure(int status) {
+        return switch (status) {
+            case 400, 422 -> new RequestFailure(400, "AI 请求参数不符合要求");
+            case 404 -> new RequestFailure(404, "所请求的 AI 资源不存在");
+            case 413 -> new RequestFailure(413, "AI 请求内容过大");
+            case 429 -> new RequestFailure(429, "AI 服务调用过于频繁，请稍后再试");
+            case 503 -> new RequestFailure(503, "AI 服务暂不可用");
+            default -> new RequestFailure(502, "AI 服务暂不可用");
+        };
+    }
+
+    private HttpRequest request(String method, String path, Object body, Long operator,
+                                Duration timeout, String accept) {
+        // Only paths constructed in this process are allowed. Controller validates/escapes query parts.
+        if (!path.startsWith("/ai/") || opsToken.length() < 32) {
+            throw new RequestFailure(503, "AI 服务暂不可用");
+        }
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .timeout(timeout).header("Accept", accept).header("X-Ops-Token", opsToken);
+        if (operator != null && operator > 0) builder.header("X-Operator", operator.toString());
+        if (body == null) return builder.method(method, HttpRequest.BodyPublishers.noBody()).build();
+        byte[] payload = JSON.toJSONString(body).getBytes(StandardCharsets.UTF_8);
+        if (payload.length > MAX_JSON_BYTES) throw new RequestFailure(413, "AI 请求内容过大");
+        return builder.header("Content-Type", "application/json")
+                .method(method, HttpRequest.BodyPublishers.ofByteArray(payload)).build();
+    }
+
+    /** BodyHandlers.ofInputStream completes after headers. A deadline also closes a stalled
+     * or trickling response body. */
+    private HttpResponse<InputStream> send(HttpRequest request) throws IOException, InterruptedException {
+        return client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+    }
+
+    private byte[] read(String method, String path, Object body, Long operator, int limit, Duration timeout,
+                        String accept) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        AtomicReference<InputStream> live = new AtomicReference<>();
+        ScheduledFuture<?> watchdog = deadlines.schedule(() -> closeQuietly(live.get()),
+                timeout.toMillis(), TimeUnit.MILLISECONDS);
+        try {
+            HttpResponse<InputStream> response = send(request(method, path, body, operator, timeout, accept));
+            try (InputStream stream = response.body()) {
+                live.set(stream);
+                if (System.nanoTime() >= deadline) throw new IOException("AI deadline exceeded");
+                if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    throw statusFailure(response.statusCode());
+                }
+                byte[] bytes = stream.readNBytes(limit + 1);
+                if (bytes.length > limit || System.nanoTime() >= deadline) {
+                    throw new IOException("AI response limit exceeded");
+                }
+                return bytes;
+            }
+        } catch (RequestFailure e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RequestFailure(503, "AI 服务暂不可用");
+        } catch (IOException | RuntimeException e) {
+            log.warn("AI upstream request failed: {}", e.getClass().getSimpleName());
+            throw new RequestFailure(503, "AI 服务暂不可用");
+        } finally {
+            watchdog.cancel(false);
+            live.set(null);
+        }
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream != null) try { stream.close(); } catch (IOException ignored) { }
+    }
+
+    private JSONObject invoke(String method, String path, Object body, Duration timeout) {
+        byte[] data = read(method, path, body, AuthContext.userIdOrNull(), MAX_JSON_BYTES,
+                timeout, "application/json");
+        try {
+            JSONObject response = JSON.parseObject(new String(data, StandardCharsets.UTF_8));
+            if (response == null) throw new IllegalArgumentException();
+            return response;
+        } catch (RuntimeException e) {
+            throw new RequestFailure(502, "AI 服务响应无效");
+        }
+    }
+
+    private JSONObject post(String path, Object body) {
+        return invoke("POST", path, body, JSON_TIMEOUT);
+    }
+
+    /** Probe authenticated endpoint: public /health cannot detect credential mismatch. */
+    public JSONObject health() {
+        try {
+            return invoke("GET", "/ai/health", null, Duration.ofSeconds(4));
+        } catch (RequestFailure e) {
+            return null;
+        }
+    }
+
     public List<Map<String, Object>> search(String query, int topK) {
         return search(query, topK, null);
     }
 
-    /**
-     * 语义搜索（可指定最低相似度）。
-     * minScore 传 null 时用 AI 服务按模式标定的默认阈值；
-     * 求购撮合这类"发现"场景会显式传 0，改为在 Java 侧按相对分排序取头部。
-     */
+    /** Search degrades to bounded SQL candidates if upstream unavailable. */
     public List<Map<String, Object>> search(String query, int topK, Double minScore) {
+        return searchDetailed(query, topK, minScore).hits();
+    }
+
+    public record SearchResult(List<Map<String, Object>> hits, String mode) { }
+
+    public SearchResult searchDetailed(String query, int topK, Double minScore) {
+        if (query == null || query.isBlank()) return new SearchResult(List.of(), "unavailable");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("query", query);
+        body.put("top_k", Math.min(100, Math.max(1, topK)));
+        if (minScore != null) body.put("min_score", minScore);
         List<Map<String, Object>> results = new ArrayList<>();
+        String mode = "unavailable";
         try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("query", query);
-            body.put("top_k", topK);
-            if (minScore != null) {
-                body.put("min_score", minScore);
-            }
-
             JSONObject resp = post("/ai/search", body);
-            if (resp == null) {
-                return results;
-            }
+            mode = resp.getString("mode");
+            if (!"tfidf".equals(mode) && !"vector".equals(mode)) mode = "unknown";
             JSONArray arr = resp.getJSONArray("results");
-            if (arr == null) {
-                return results;
-            }
-            for (int i = 0; i < arr.size(); i++) {
+            if (arr == null) return new SearchResult(results, mode);
+            for (int i = 0; i < Math.min(arr.size(), 100); i++) {
                 JSONObject item = arr.getJSONObject(i);
-                Map<String, Object> hit = new HashMap<>();
-                hit.put("goodsId", item.getLong("goodsId"));
-                hit.put("score", item.getDouble("score"));
-                results.add(hit);
-            }
-        } catch (Exception e) {
-            logger.warn("语义搜索调用失败，将退化为关键词搜索：{}", e.getMessage());
-        }
-        return results;
-    }
-
-    /** 增量更新单件商品的索引；失败静默。 */
-    public void indexGoods(Long goodsId, String text) {
-        try {
-            Map<String, Object> item = new HashMap<>();
-            item.put("goodsId", goodsId);
-            item.put("text", text);
-            Map<String, Object> body = new HashMap<>();
-            body.put("items", List.of(item));
-            post("/ai/index", body);
-        } catch (Exception e) {
-            logger.warn("商品索引推送失败 goodsId={}：{}", goodsId, e.getMessage());
-        }
-    }
-
-    /** 全量重建索引；返回是否成功。 */
-    public boolean rebuildIndex(List<Map<String, Object>> items) {
-        try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("items", items);
-            JSONObject resp = post("/ai/index/rebuild", body);
-            return resp != null && Boolean.TRUE.equals(resp.getBoolean("success"));
-        } catch (Exception e) {
-            logger.warn("索引重建失败：{}", e.getMessage());
-            return false;
-        }
-    }
-
-    /** RAG 问答：返回 AI 服务原始响应（answer / mode / sources）；失败返回 null。 */
-    public JSONObject chat(String question, List<Map<String, String>> history) {
-        try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("question", question);
-            body.put("history", history);
-            body.put("top_k", CHAT_TOP_K);
-            return post("/ai/chat", body);
-        } catch (Exception e) {
-            logger.warn("RAG 问答调用失败，前端将回退关键词客服：{}", e.getMessage());
-            return null;
-        }
-    }
-
-    /** 对话摘要（A5）；失败返回 null。 */
-    public JSONObject summarize(List<Map<String, String>> messages, String goodsTitle, BigDecimal goodsPrice) {
-        try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("messages", messages);
-            body.put("goodsTitle", goodsTitle == null ? "" : goodsTitle);
-            if (goodsPrice != null) {
-                body.put("goodsPrice", goodsPrice);
-            }
-            return post("/ai/summarize", body);
-        } catch (Exception e) {
-            logger.warn("对话摘要调用失败：{}", e.getMessage());
-            return null;
-        }
-    }
-
-    /** 议价话术（A5）；失败返回 null。 */
-    public JSONObject negotiate(String goodsTitle, BigDecimal goodsPrice, String description) {
-        try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("goodsTitle", goodsTitle == null ? "" : goodsTitle);
-            body.put("description", description == null ? "" : description);
-            if (goodsPrice != null) {
-                body.put("goodsPrice", goodsPrice);
-            }
-            return post("/ai/negotiate", body);
-        } catch (Exception e) {
-            logger.warn("议价话术调用失败：{}", e.getMessage());
-            return null;
-        }
-    }
-
-    /** 内容风控（A6）；失败返回 null，由调用方决定是否放行。 */
-    public JSONObject moderate(String title, String description) {
-        try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("title", title == null ? "" : title);
-            body.put("description", description == null ? "" : description);
-            return post("/ai/moderate", body);
-        } catch (Exception e) {
-            logger.warn("内容风控调用失败，按放行处理：{}", e.getMessage());
-            return null;
-        }
-    }
-
-    /** 图片识别自动发布（A3）；失败返回 null。 */
-    public JSONObject vision(String imageBase64, String mime) {
-        try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("image", imageBase64);
-            body.put("mime", mime == null || mime.isBlank() ? "image/jpeg" : mime);
-            return post("/ai/vision", body);
-        } catch (Exception e) {
-            logger.warn("图片识别调用失败：{}", e.getMessage());
-            return null;
-        }
-    }
-
-    /** 通用 JSON 转发（GET/POST/DELETE），供运营端等接口复用。失败返回 null。 */
-    public JSONObject json(HttpMethod method, String path, Object body) {
-        try {
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            HttpEntity<String> request =
-                    body == null ? new HttpEntity<>(headers)
-                            : new HttpEntity<>(JSON.toJSONString(body), headers);
-            ResponseEntity<String> resp = restTemplate.exchange(
-                    java.net.URI.create(baseUrl + path), method, request, String.class);
-            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
-                return null;
-            }
-            return JSON.parseObject(resp.getBody());
-        } catch (Exception e) {
-            logger.warn("转发 {} {} 失败：{}", method, path, e.getMessage());
-            return null;
-        }
-    }
-
-    /** 取字节响应（CSV / 文件下载等二进制或大文本响应；返回 raw bytes）。 */
-    public byte[] bytes(String path) {
-        try {
-            ResponseEntity<byte[]> resp = restTemplate.getForEntity(baseUrl + path, byte[].class);
-            return resp.getBody();
-        } catch (Exception e) {
-            logger.warn("取字节 {} 失败：{}", path, e.getMessage());
-            return null;
-        }
-    }
-
-    /**
-     * SSE 转发：把 AI 服务的流式响应逐行透传给前端，不做缓冲，
-     * 保证前端能拿到「首字」而不是等整段生成完。
-     *
-     * 实现要点：Spring 6.x 的 RestTemplate.execute(...) 第三参是 RequestCallback（函数式接口），
-     * 它的内部类 HttpEntityRequestCallback 是 package-private 不能直接 new；用 lambda
-     * 把 HttpEntity 的 headers/body 写到 ClientHttpRequest 输出流，比 RestTemplate.exchange
-     * 更细粒度，能拿到原始 InputStream 用于 SSE 行级 flush。
-     */
-    public void streamChat(Object body, java.io.OutputStream out) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        final byte[] payload = JSON.toJSONString(body).getBytes(StandardCharsets.UTF_8);
-
-        org.springframework.web.client.ResponseExtractor<Void> extractor = response -> {
-            try (java.io.BufferedReader reader = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(response.getBody(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    // ⚠️ 空行不能丢：SSE 用「空行」作为事件边界，
-                    // 浏览器 EventSource / fetch 流解析都靠它派发事件。
-                    // 之前这里写 if (line.isEmpty()) continue，把 \n\n 压成 \n，
-                    // 结果前端一个事件都收不到（实测 38 个事件全糊在一起）。
-                    out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
-                    out.flush();
+                Long id = item == null ? null : item.getLong("goodsId");
+                Double score = item == null ? null : item.getDouble("score");
+                if (id != null && id > 0 && score != null && Double.isFinite(score) && score >= 0 && score <= 1.0001) {
+                    results.add(Map.of("goodsId", id, "score", score));
                 }
             }
-            return null;
-        };
+        } catch (RuntimeException e) {
+            log.debug("AI search unavailable; SQL fallback");
+        }
+        return new SearchResult(results, mode);
+    }
 
-        org.springframework.web.client.RequestCallback callback = req -> {
-            // 1. 把 HttpHeaders 拷到 ClientHttpRequest（包含 Content-Type 等）
-            headers.forEach((k, v) -> req.getHeaders().addAll(k, v));
-            // 2. 把 body 写入输出流，并显式 flush，避免缓冲区卡住
-            req.getBody().write(payload);
-            req.getBody().flush();
-        };
+    /** Serialize full rebuild vs. durable incremental outbox in the supported single JVM topology.
+     * Callers lock this before fetching current DB state, and never hold an open DB transaction
+     * during external AI calls. Multi-instance deployment needs a shared/distributed coordinator. */
+    public Object indexMutationLock() { return indexMutationLock; }
 
-        try {
-            streamRestTemplate.execute(baseUrl + "/ai/chat/stream", HttpMethod.POST, callback, extractor);
-        } catch (Exception e) {
-            // 不能让异常冒泡：StreamingResponseBody 已经提交了 text/event-stream 响应头，
-            // 此时再抛异常 Spring 会试图往 SSE 流里写 JSON，抛
-            // HttpMessageNotWritableException（前端只看到 HTTP 500 + 空 body）。
-            // 正确做法：自己吞掉，转成一条 SSE done 事件（unavailable 模式），
-            // 让前端按既有逻辑回退到关键词推荐 / 本地规则。
-            logger.warn("SSE 流式转发失败，降级为不可用：{}", e.getMessage(), e);
-            // 把真实异常类型和消息一并下发给前端。
-            //
-            // 之前这里只回一句「AI 服务不可用」，前端据此显示「AI 服务当前不可用」——
-            // 于是「连不上 8000」「8000 返回 500」「响应格式不对」三种完全不同的情况，
-            // 在界面上长得一模一样，只能靠人肉猜。加了 reason 之后，
-            // 排查时点一下「重新检测」就能看到确切原因，不用再翻后端日志。
-            String reason = e.getClass().getSimpleName() + ": " + String.valueOf(e.getMessage());
-            reason = reason.replace("\\", "\\\\").replace("\"", "\\\"");
-            String json = "{\"success\":false,\"available\":false,\"mode\":\"unavailable\","
-                    + "\"message\":\"AI 服务不可用\","
-                    + "\"reason\":\"" + reason + "\"}";
-            String event = "event: error\n"
-                    + "data: " + json + "\n\n";
+    /** Return acknowledgement so the DB outbox can retry idempotently. */
+    public boolean indexGoods(Long goodsId, String text) {
+        synchronized (indexMutationLock) {
             try {
-                out.write(event.getBytes(StandardCharsets.UTF_8));
-                out.flush();
-            } catch (java.io.IOException ignored) {
-                // 前端已断开，无需再写
+                return Boolean.TRUE.equals(post("/ai/index", Map.of("items",
+                        List.of(Map.of("goodsId", goodsId, "text", text)))).getBoolean("success"));
+            } catch (RuntimeException e) {
+                log.warn("AI index update unavailable; goodsId={}", goodsId);
+                return false;
             }
         }
     }
 
-    private JSONObject post(String path, Object body) throws Exception {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<String> request =
-                new HttpEntity<>(JSON.toJSONString(body), headers);
-        ResponseEntity<String> resp =
-                restTemplate.postForEntity(baseUrl + path, request, String.class);
-        if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+    public boolean removeIndexGoods(Long goodsId) {
+        synchronized (indexMutationLock) {
+            try {
+                return Boolean.TRUE.equals(post("/ai/index/delete",
+                        Map.of("goodsIds", List.of(goodsId))).getBoolean("success"));
+            } catch (RuntimeException e) {
+                log.warn("AI index delete unavailable; goodsId={}", goodsId);
+                return false;
+            }
+        }
+    }
+
+    public boolean rebuildIndex(List<Map<String, Object>> items) {
+        synchronized (indexMutationLock) {
+            try {
+                return Boolean.TRUE.equals(invoke("POST", "/ai/index/rebuild", Map.of("items", items),
+                        Duration.ofSeconds(90)).getBoolean("success"));
+            } catch (RuntimeException e) {
+                log.warn("AI index rebuild unsuccessful");
+                return false;
+            }
+        }
+    }
+
+    public JSONObject chat(Map<String, Object> body) {
+        return post("/ai/chat", body);
+    }
+
+    public JSONObject summarize(List<Map<String, String>> messages, String goodsTitle, BigDecimal goodsPrice) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("messages", messages);
+        body.put("goodsTitle", goodsTitle);
+        if (goodsPrice != null) body.put("goodsPrice", goodsPrice);
+        return post("/ai/summarize", body);
+    }
+
+    public JSONObject negotiate(String goodsTitle, BigDecimal goodsPrice, String description) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("goodsTitle", goodsTitle);
+        body.put("description", description);
+        if (goodsPrice != null) body.put("goodsPrice", goodsPrice);
+        return post("/ai/negotiate", body);
+    }
+
+    /** Failure returns null; independent local rules + human approval always apply. */
+    public JSONObject moderate(String title, String description) {
+        try {
+            JSONObject response = post("/ai/moderate", Map.of(
+                    "title", title == null ? "" : title,
+                    "description", description == null ? "" : description));
+            if (!List.of("ok", "warn", "block").contains(response.getString("level"))) return null;
+            return response;
+        } catch (RuntimeException e) {
+            log.warn("AI moderation unavailable; requires manual review");
             return null;
         }
-        return JSON.parseObject(resp.getBody());
+    }
+
+    public JSONObject vision(String imageBase64, String mime) {
+        return invoke("POST", "/ai/vision", Map.of("image", imageBase64, "mime", mime), Duration.ofSeconds(60));
+    }
+
+    public JSONObject json(HttpMethod method, String path, Object body) {
+        Duration timeout = path.startsWith("/ai/ops/kb/reindex") ? Duration.ofSeconds(90) : JSON_TIMEOUT;
+        return invoke(method.name(), path, body, timeout);
+    }
+
+    public byte[] bytes(String path) {
+        return read("GET", path, null, AuthContext.userIdOrNull(), MAX_CSV_BYTES,
+                JSON_TIMEOUT, "text/csv");
+    }
+
+    /** Relay complete events; malformed, oversized or truncated responses never become success. */
+    public void streamChat(Map<String, Object> body, Long operator, boolean personal, OutputStream out) {
+        long deadline = System.nanoTime() + STREAM_TIMEOUT.toNanos();
+        AtomicReference<InputStream> live = new AtomicReference<>();
+        ScheduledFuture<?> watchdog = deadlines.schedule(() -> closeQuietly(live.get()),
+                STREAM_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        try {
+            HttpResponse<InputStream> response = send(request("POST", "/ai/chat/stream", body,
+                    operator, STREAM_TIMEOUT, "text/event-stream"));
+            try (InputStream stream = response.body()) {
+                live.set(stream);
+                if (System.nanoTime() >= deadline) throw new IOException("AI deadline exceeded");
+                if (response.statusCode() != 200) throw statusFailure(response.statusCode());
+                String type = response.headers().firstValue("Content-Type").orElse("");
+                if (!type.toLowerCase(java.util.Locale.ROOT).startsWith("text/event-stream")) {
+                    throw new IOException("AI stream content type invalid");
+                }
+                forwardStream(stream, out, deadline, personal);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            safeStreamError(out, personal, 503);
+        } catch (RequestFailure e) {
+            safeStreamError(out, personal, e.getStatus());
+        } catch (IOException | RuntimeException e) {
+            log.warn("AI stream ended unexpectedly: {}", e.getClass().getSimpleName());
+            safeStreamError(out, personal, 503);
+        } finally {
+            watchdog.cancel(false);
+            live.set(null);
+        }
+    }
+
+    /** Bounded SSE line reader prevents an endless oversized line. */
+    private static String boundedLine(BufferedReader reader, long deadline) throws IOException {
+        StringBuilder line = new StringBuilder();
+        int ch;
+        while ((ch = reader.read()) != -1) {
+            if (System.nanoTime() >= deadline) throw new IOException("AI stream deadline exceeded");
+            if (ch == '\n') break;
+            if (ch == '\r') {
+                reader.mark(1);
+                if (reader.read() != '\n') reader.reset();
+                break;
+            }
+            if (line.length() >= MAX_EVENT_CHARS) throw new IOException("AI stream line too large");
+            line.append((char) ch);
+        }
+        if (ch == -1 && line.isEmpty()) return null;
+        return line.toString();
+    }
+
+    static void forwardStream(InputStream stream, OutputStream out, long deadline, boolean personal) throws IOException {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            String line;
+            StringBuilder data = new StringBuilder();
+            String eventName = "";
+            int total = 0;
+            boolean first = true;
+            boolean confirmedPersonal = !personal;
+            while ((line = boundedLine(reader, deadline)) != null) {
+                if (first && line.startsWith("\uFEFF")) line = line.substring(1);
+                first = false;
+                total += line.length() + 1;
+                if (total > MAX_STREAM_CHARS) throw new IOException("AI stream response too large");
+                if (line.isEmpty()) {
+                    if (data.isEmpty()) { eventName = ""; continue; }
+                    JSONObject event;
+                    try {
+                        event = JSON.parseObject(data.toString());
+                    } catch (RuntimeException e) {
+                        throw new IOException("AI stream event malformed");
+                    }
+                    if (event == null) throw new IOException("AI stream event missing");
+                    String kind = event.getString("event");
+                    if (kind == null || kind.isBlank()) kind = eventName;
+                    if (personal && "meta".equals(kind)) {
+                        if (!Boolean.TRUE.equals(event.getBoolean("personal")))
+                            throw new IOException("AI private stream did not confirm route");
+                        confirmedPersonal = true;
+                        event.put("sources", List.of());
+                    }
+                    if (personal && ("delta".equals(kind) || "done".equals(kind)) && !confirmedPersonal)
+                        throw new IOException("AI private stream route unconfirmed");
+                    if ("done".equals(kind)) {
+                        String answer = event.getString("answer");
+                        if (answer == null || answer.isBlank() || event.getString("mode") == null)
+                            throw new IOException("AI stream terminal event incomplete");
+                        if (personal) {
+                            if (!Boolean.TRUE.equals(event.getBoolean("personal")) ||
+                                    !List.of("personal", "refused", "unavailable", "personal_unavailable").contains(event.getString("mode")))
+                                throw new IOException("AI private stream authority mismatch");
+                            event.put("sources", List.of());
+                        }
+                    }
+                    if (List.of("meta", "delta", "done", "error").contains(kind)) {
+                        if ("error".equals(kind)) {
+                            Map<String, Object> error = new LinkedHashMap<>();
+                            error.put("event", "error");
+                            error.put("personal", personal);
+                            error.put("mode", personal ? "personal_unavailable" : "unavailable");
+                            String substitute = event.getString("text");
+                            if (confirmedPersonal && substitute != null && !substitute.isBlank()) error.put("text", substitute);
+                            error.put("message", personal ? "个人记录暂无法读取，请到个人中心核对" : "AI 服务暂不可用");
+                            writeEvent(out, error);
+                        } else {
+                            event.put("event", kind);
+                            writeEvent(out, event);
+                        }
+                    }
+                    if ("done".equals(kind)) return;
+                    data.setLength(0);
+                    eventName = "";
+                } else if (line.startsWith("event:")) {
+                    eventName = line.substring(6).stripLeading();
+                } else if (line.startsWith("data:")) {
+                    String value = line.substring(5);
+                    if (value.startsWith(" ")) value = value.substring(1);
+                    if (data.length() + value.length() + 1 > MAX_EVENT_CHARS) {
+                        throw new IOException("AI stream event too large");
+                    }
+                    if (!data.isEmpty()) data.append('\n');
+                    data.append(value);
+                }
+                // Ignore comments / unsupported SSE fields, not data.
+            }
+            throw new IOException("AI stream ended without terminal event");
+        }
+    }
+
+    public static void writeEvent(OutputStream out, Map<String, ?> event) throws IOException {
+        out.write(("data: " + JSON.toJSONString(event) + "\n\n").getBytes(StandardCharsets.UTF_8));
+        out.flush();
+    }
+
+    public static void safeStreamError(OutputStream out, boolean personal, int status) {
+        try {
+            writeEvent(out, Map.of(
+                    "event", "error", "success", false, "available", false, "personal", personal,
+                    "mode", personal ? "personal_unavailable" : "unavailable",
+                    "status", status,
+                    "message", status == 429 ? "AI 服务调用过于频繁，请稍后再试" :
+                            personal ? "个人记录暂无法读取，请到个人中心核对" : "AI 服务暂不可用"));
+        } catch (IOException ignored) {
+            // Client disconnected. No second response.
+        }
     }
 }

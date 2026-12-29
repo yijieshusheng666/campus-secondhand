@@ -25,7 +25,12 @@ class Settings:
         self.llm_base_url = os.getenv("LLM_BASE_URL", "").rstrip("/")
         self.llm_api_key = os.getenv("LLM_API_KEY", "")
         self.llm_model = os.getenv("LLM_MODEL", "")
-        self.llm_timeout = int(os.getenv("LLM_TIMEOUT", "20"))
+        self.llm_timeout = min(60, max(1, int(os.getenv("LLM_TIMEOUT", "20"))))
+        self.llm_max_tokens = min(2048, max(128, int(os.getenv("LLM_MAX_TOKENS", "800"))))
+        self.ai_max_requests_per_minute = min(10000, max(1, int(os.getenv("AI_MAX_REQUESTS_PER_MINUTE", "240"))))
+        self.ai_max_concurrent = min(32, max(1, int(os.getenv("AI_MAX_CONCURRENT", "8"))))
+        self.ai_max_body_bytes = 8 * 1024 * 1024
+        self.metrics_dir = os.getenv("METRICS_DIR", os.path.join(BASE_DIR, "data", "metrics"))
 
         # A3 图片识别：多模态模型（OpenAI 兼容协议，智谱 glm-4v 之类同样适用）
         self.vision_base_url = os.getenv("VISION_BASE_URL", "").rstrip("/")
@@ -68,7 +73,7 @@ class Settings:
         self.history_turns = int(os.getenv("HISTORY_TURNS", "3"))
         # 毕业季 / 开学季加权检索（需求 §2.2.2）
         self.season_boost = os.getenv("SEASON_BOOST", "true").lower() == "true"
-        # 运营接口令牌：留空表示本地演示不校验，配上后要求请求头 X-Ops-Token 一致
+        # 内部服务令牌：所有 /ai/** 请求都必须验证，空令牌禁止访问。
         self.ops_token = os.getenv("OPS_TOKEN", "")
 
     @property

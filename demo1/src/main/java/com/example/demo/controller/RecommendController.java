@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.example.demo.entity.Goods;
 import com.example.demo.mapper.GoodsMapper;
+import com.example.demo.service.AiGoodsCandidates;
 import com.example.demo.web.ApiResponses;
 
 /**
@@ -33,17 +34,19 @@ public class RecommendController {
 
     @PostMapping("/recommend")
     public ResponseEntity<Map<String, Object>> recommend(@RequestBody Map<String, String> request) {
-        String keyword = request.get("keyword");
+        String keyword = request == null ? null : request.get("keyword");
         if (keyword == null || keyword.trim().isEmpty()) {
             return ResponseEntity.ok(ApiResponses.fail("请输入搜索关键词"));
         }
         keyword = keyword.trim();
+        if (keyword.codePointCount(0, keyword.length()) > 500) return ResponseEntity.badRequest().body(ApiResponses.fail("关键词过长"));
 
         // 去掉口语化字词提取核心词，如"我想买一副耳机"→"耳机"
         String cleaned = keyword.replaceAll(
                 "[我想买求要帮找请问需要一副台件部只个本有没在吗呢啊了吧哦了是与和还,，。！!？?~～\\s]", "");
 
-        List<Goods> allGoods = goodsMapper.findAll();
+        List<Goods> allGoods = new ArrayList<>(AiGoodsCandidates.candidates(goodsMapper, null,
+                cleaned.isEmpty() ? keyword : cleaned, 200).values());
         List<Map<String, Object>> results = new ArrayList<>();
 
         for (Goods goods : allGoods) {
@@ -67,8 +70,7 @@ public class RecommendController {
             // 中文长句兜底：2 字滑窗切分，自然语句也能命中商品
             String source = cleaned.isEmpty() ? keyword : cleaned;
             if (source.length() > 2) {
-                for (int i = 0; i + 2 <= source.length(); i++) {
-                    String gram = source.substring(i, i + 2);
+                for (String gram : com.example.demo.service.KeywordUtil.grams(source, 40)) {
                     if (title.contains(gram)) score += 2;
                     if (category.contains(gram)) score += 1;
                 }

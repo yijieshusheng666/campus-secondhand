@@ -69,3 +69,11 @@ frontend/.vite.log.err
 # 二进制大文件不该进仓库：clone 会变得极慢，而且 huggingface.co 本机不可达，
 # 需要的人按 ai-service/README.md 里的说明用 hf-mirror 镜像重新下载即可。
 ai-service/models/
+
+# External runtime configuration / secrets / private evidence / certificates
+/demo1/config/
+/demo1/private-evidence/
+/demo1/src/main/resources/application-local.properties
+/certs/
+*.pem
+*.key

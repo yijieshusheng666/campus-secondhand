@@ -1,15 +1,16 @@
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.llm import LLMUnavailable, llm
+from app.llm import llm
+from app.prompts import prompt_data
 from app.moderation import LEVEL_BLOCK, LEVEL_OK, LEVEL_WARN, moderate
 
 router = APIRouter(prefix="/ai", tags=["moderate"])
 
 
 class ModerateRequest(BaseModel):
-    title: str = ""
-    description: str = ""
+    title: str = Field(default="", max_length=100)
+    description: str = Field(default="", max_length=2000)
 
 
 @router.post("/moderate")
@@ -17,30 +18,33 @@ def moderate_content(req: ModerateRequest):
     """内容风控：规则层永远可用，配了 LLM 再叠加一次模型判断。"""
     result = moderate(req.title, req.description)
     mode = "rule"
+    review_required = result["level"] != LEVEL_OK or not llm.available()
 
     if llm.available():
         try:
             verdict = _llm_check(req.title, req.description)
             mode = "api"
+            review_required = verdict != LEVEL_OK or result["level"] != LEVEL_OK
             if verdict == LEVEL_BLOCK and result["level"] != LEVEL_BLOCK:
                 result["level"] = LEVEL_BLOCK
                 result["message"] = "模型判断这段描述可能涉及违规内容，请修改后再发布"
             elif verdict == LEVEL_WARN and result["level"] == LEVEL_OK:
                 result["level"] = LEVEL_WARN
                 result["message"] = "模型判断这段描述可能有风险，请检查后再发布"
-        except LLMUnavailable:
-            pass
+        except Exception:
+            review_required = True
+            if result["level"] == LEVEL_OK:
+                result["level"] = LEVEL_WARN
+                result["message"] = "模型审核暂不可用，需人工审核"
 
-    return {**result, "mode": mode}
+    return {**result, "mode": mode, "reviewRequired": review_required}
 
 
 def _llm_check(title: str, description: str) -> str:
-    """让模型只回一个等级词，解析失败就当 ok，不影响主流程。"""
+    """严格等级协议，模棱两可的答复必须转人工审核。"""
     from app.prompts import MODERATE_QA
-    answer = llm.generate(MODERATE_QA.format(title=title, description=description))
+    answer = llm.generate(MODERATE_QA.format(title=prompt_data(title), description=prompt_data(description)), purpose="moderate")
     lowered = answer.strip().lower()
-    if LEVEL_BLOCK in lowered or "违禁" in answer or "禁止" in answer:
-        return LEVEL_BLOCK
-    if LEVEL_WARN in lowered or "风险" in answer or "可疑" in answer:
-        return LEVEL_WARN
-    return LEVEL_OK
+    if lowered in {LEVEL_BLOCK, LEVEL_WARN, LEVEL_OK}:
+        return lowered
+    return LEVEL_WARN

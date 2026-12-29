@@ -11,9 +11,10 @@
         VALUES (#{goodsId}, #{adminId}, #{action}, #{reason}, #{createdAt})
     </insert>
 
-    <select id="findByGoodsId" resultType="com.example.demo.entity.GoodsAuditLog">
+    <select id="findGoodsPage" resultType="com.example.demo.entity.GoodsAuditLog">
         SELECT <include refid="cols"/> FROM goods_audit_logs
         WHERE goods_id = #{goodsId}
         ORDER BY created_at DESC, id DESC
+        LIMIT #{limit} OFFSET #{offset}
     </select>
 </mapper>

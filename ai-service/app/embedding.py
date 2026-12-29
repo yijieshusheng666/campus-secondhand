@@ -2,6 +2,9 @@
 
 import logging
 import os
+import hashlib
+import threading
+from functools import wraps
 
 import numpy as np
 
@@ -79,8 +82,17 @@ def _local_model_ready(model_name: str) -> bool:
     return False
 
 
+def _locked(method):
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return call
+
+
 class Embedder:
     def __init__(self):
+        self._lock = threading.RLock()
         self._model = None
         self._hasher = None
         self._mode = "tfidf" if settings.emb_force_tfidf else None
@@ -117,6 +129,7 @@ class Embedder:
 
     # ---- 对外接口 ----
 
+    @_locked
     def mode(self) -> str:
         """返回实际生效的模式：vector 或 tfidf。"""
         if self._mode is not None:
@@ -126,15 +139,21 @@ class Embedder:
             self._mode = "vector"
             logger.info("向量模式：已加载本地模型 %s", settings.emb_model)
         except Exception as exc:  # 下载失败 / 依赖缺失 / 内存不足
-            logger.warning("本地模型加载失败(%s)，降级为词袋模式", exc)
+            logger.warning("本地模型加载失败(%s)，降级为词袋模式", type(exc).__name__)
             self._mode = "tfidf"
         return self._mode
+
+    def signature(self):
+        if self.mode() == "vector":
+            return "dense-v1:" + hashlib.sha256(settings.emb_model.encode("utf-8")).hexdigest()
+        return f"hashed-term-count-v1:{TFIDF_DIM}"
 
     def dim(self) -> int:
         if self.mode() == "vector":
             return int(self._model.get_sentence_embedding_dimension())
         return TFIDF_DIM
 
+    @_locked
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []

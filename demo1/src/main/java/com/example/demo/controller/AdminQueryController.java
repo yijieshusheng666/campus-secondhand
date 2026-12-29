@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.example.demo.auth.AuthContext;
 import com.example.demo.entity.Goods;
 import com.example.demo.entity.GoodsAuditLog;
 import com.example.demo.entity.Order;
@@ -24,6 +25,7 @@ import com.example.demo.mapper.OrderMapper;
 import com.example.demo.mapper.StatsMapper;
 import com.example.demo.mapper.UserMapper;
 import com.example.demo.web.ApiResponses;
+import com.example.demo.web.PageBounds;
 
 /**
  * 管理端跨域查询：用户总览、全量订单、全量商品、平台统计。
@@ -60,88 +62,66 @@ public class AdminQueryController {
      * 用户总览。支持按昵称 / 学号模糊搜，以及按角色、实名状态过滤。
      */
     @GetMapping("/users")
-    public ResponseEntity<?> users(
-            @RequestParam(required = false) String kw,
-            @RequestParam(required = false) String role,
-            @RequestParam(required = false) Boolean verified,
-            @RequestParam(defaultValue = "" + DEFAULT_LIMIT) int limit) {
-        int cap = Math.min(Math.max(limit, 1), MAX_LIMIT);
-        List<User> found = userMapper.search(
-                kw == null ? "" : kw.trim(), role, verified, cap);
-
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (User u : found) {
-            rows.add(userView(u));
-        }
-        return ResponseEntity.ok(ApiResponses.ok("ok", Map.of("total", rows.size(), "data", rows)));
+    public ResponseEntity<?> users(@RequestParam(required=false) String kw,
+            @RequestParam(required=false) String role,@RequestParam(required=false) Boolean verified,
+            @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size) {
+        if(!AuthContext.isAdmin()) return ResponseEntity.status(403).body(ApiResponses.fail("需要管理员权限"));
+        PageBounds bounds=PageBounds.of(page,size);
+        String key=PageBounds.keyword(kw);
+        List<Map<String,Object>> rows=userMapper.searchPage(key,role,verified,bounds.size(),bounds.offset()).stream().map(this::userView).toList();
+        return ResponseEntity.ok(ApiResponses.ok("ok",Map.of("total",userMapper.countSearch(key,role,verified),
+            "data",rows,"page",bounds.page(),"size",bounds.size())));
     }
 
     /**
      * 全量订单。支持按状态过滤 + 按商品名 / 订单号 / 买家名模糊搜。
      */
     @GetMapping("/orders")
-    public ResponseEntity<?> orders(
-            @RequestParam(required = false) String status,
-            @RequestParam(required = false) String kw,
-            @RequestParam(defaultValue = "" + DEFAULT_LIMIT) int limit) {
-        String key = kw == null ? "" : kw.trim().toLowerCase();
-        int cap = Math.min(Math.max(limit, 1), MAX_LIMIT);
-
-        // 卖家昵称一次查出来做映射，避免循环里逐个 getById（N+1）
-        Map<Long, String> names = new HashMap<>();
-        for (User u : userMapper.findAll()) {
-            names.put(u.getId(), u.getUsername());
+    public ResponseEntity<?> orders(@RequestParam(required=false) String status,@RequestParam(required=false) String kw,
+            @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size) {
+        if(!AuthContext.isAdmin()) return ResponseEntity.status(403).body(ApiResponses.fail("需要管理员权限"));
+        PageBounds bounds=PageBounds.of(page,size);
+        String key=PageBounds.keyword(kw);
+        Map<Long,String> names=new HashMap<>();
+        List<Map<String,Object>> rows=new ArrayList<>();
+        for(Order o:orderMapper.searchAdminPage(status,key,bounds.size(),bounds.offset())) {
+            String seller=names.computeIfAbsent(o.getSellerId(),id->{User u=userMapper.findById(id);return u==null?"":u.getUsername();});
+            rows.add(orderView(o,seller));
         }
-
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (Order o : orderMapper.findAll()) {
-            if (status != null && !status.isBlank() && !status.equalsIgnoreCase(nullToEmpty(o.getStatus()))) {
-                continue;
-            }
-            if (!key.isEmpty()) {
-                String haystack = (nullToEmpty(o.getGoodsTitle()) + " "
-                        + nullToEmpty(o.getBuyerName()) + " "
-                        + String.valueOf(o.getId())).toLowerCase();
-                if (!haystack.contains(key)) {
-                    continue;
-                }
-            }
-            rows.add(orderView(o, names.get(o.getSellerId())));
-            if (rows.size() >= cap) {
-                break;
-            }
-        }
-        return ResponseEntity.ok(ApiResponses.ok("ok", Map.of("total", rows.size(), "data", rows)));
+        return ResponseEntity.ok(ApiResponses.ok("ok",Map.of("total",orderMapper.countAdmin(status,key),
+            "data",rows,"page",bounds.page(),"size",bounds.size())));
     }
 
     /**
      * 全量商品（所有状态，含待审核 / 未通过 / 已下架 / 已售）。
      */
     @GetMapping("/goods")
-    public ResponseEntity<?> goods(
-            @RequestParam(required = false) String kw,
-            @RequestParam(required = false) String category,
-            @RequestParam(required = false) String status) {
-        List<Goods> rows = goodsMapper.searchAdmin(
-                kw == null ? "" : kw.trim(), category, status);
-        return ResponseEntity.ok(ApiResponses.ok("ok", Map.of("total", rows.size(), "data", rows)));
+    public ResponseEntity<?> goods(@RequestParam(required=false) String kw,@RequestParam(required=false) String category,
+            @RequestParam(required=false) String status,@RequestParam(defaultValue="1") int page,
+            @RequestParam(defaultValue="50") int size) {
+        if(!AuthContext.isAdmin()) return ResponseEntity.status(403).body(ApiResponses.fail("需要管理员权限"));
+        PageBounds bounds=PageBounds.of(page,size);
+        String key=PageBounds.keyword(kw);
+        List<Goods> rows=goodsMapper.searchAdminPage(key,category,status,bounds.size(),bounds.offset());
+        return ResponseEntity.ok(ApiResponses.ok("ok",Map.of("total",goodsMapper.countAdmin(key,category,status),
+            "data",rows,"page",bounds.page(),"size",bounds.size())));
     }
 
     /** 某件商品的审核记录。 */
     @GetMapping("/goods/{id}/audits")
-    public ResponseEntity<?> goodsAudits(@PathVariable Long id) {
-        Map<Long, String> names = new HashMap<>();
-        for (User u : userMapper.findAll()) {
-            names.put(u.getId(), u.getUsername());
-        }
+    public ResponseEntity<?> goodsAudits(@PathVariable Long id,@RequestParam(defaultValue="1") int page,
+                                          @RequestParam(defaultValue="50") int size) {
+        if(!AuthContext.isAdmin()) return ResponseEntity.status(403).body(ApiResponses.fail("需要管理员权限"));
+        PageBounds bounds=PageBounds.of(page,size);
+        Map<Long,String> names=new HashMap<>();
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (GoodsAuditLog log : auditLogMapper.findByGoodsId(id)) {
+        for (GoodsAuditLog log : auditLogMapper.findGoodsPage(id,bounds.size(),bounds.offset())) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", log.getId());
             row.put("goodsId", log.getGoodsId());
             row.put("action", log.getAction());
             row.put("reason", log.getReason());
-            row.put("adminName", names.getOrDefault(log.getAdminId(), "平台"));
+            row.put("adminName", log.getAdminId()==null?"平台":names.computeIfAbsent(log.getAdminId(),k->{User u=userMapper.findById(k);return u==null?"平台":u.getUsername();}));
             row.put("createdAt", log.getCreatedAt());
             rows.add(row);
         }
@@ -167,6 +147,7 @@ public class AdminQueryController {
         goods.put("pending", countOf(goodsByStatus, Goods.STATUS_PENDING));
         goods.put("offShelf", countOf(goodsByStatus, Goods.STATUS_OFF));
         goods.put("sold", countOf(goodsByStatus, Goods.STATUS_SOLD));
+        goods.put("reserved", countOf(goodsByStatus, Goods.STATUS_RESERVED));
         goods.put("rejected", countOf(goodsByStatus, Goods.STATUS_REJECTED));
         goods.put("byStatus", goodsByStatus);
         goods.put("byCategory", goodsByCategory);
@@ -179,6 +160,14 @@ public class AdminQueryController {
 
         data.put("categoryCount", statsMapper.countCategories());
         return ResponseEntity.ok(ApiResponses.ok("ok", data));
+    }
+
+    @GetMapping("/risk/signals")
+    public ResponseEntity<?> riskSignals() {
+        if(!AuthContext.isAdmin())return ResponseEntity.status(403).body(ApiResponses.fail("需要管理员权限"));
+        return ResponseEntity.ok(ApiResponses.ok("风险线索仅供人工复核，不代表已确认违规",Map.of(
+          "repeatedPairs",statsMapper.repeatedTradingPairs(),"reservationAbuse",statsMapper.pendingReservationAbuse(),
+          "adverseRulings",statsMapper.adverseRulingPatterns())));
     }
 
     private long countOf(List<Map<String, Object>> rows, String name) {
@@ -201,6 +190,11 @@ public class AdminQueryController {
         // 但不需要（也不应该）看到完整姓名。
         m.put("realNameMasked", maskName(u.getRealName()));
         m.put("verified", Boolean.TRUE.equals(u.getVerified()));
+        m.put("verificationStatus",u.getVerificationStatus());
+        m.put("verificationSubmittedAt",u.getVerificationSubmittedAt());
+        m.put("verificationReviewedAt",u.getVerificationReviewedAt());
+        m.put("mustChangePassword",u.getMustChangePassword());
+        if("PENDING".equals(u.getVerificationStatus())) m.put("realName",u.getRealName());
         m.put("role", nullToEmpty(u.getRole()));
         m.put("avatar", u.getAvatar());
         m.put("enabled", Boolean.TRUE.equals(u.getEnabled()));
@@ -218,6 +212,8 @@ public class AdminQueryController {
         m.put("sellerId", o.getSellerId());
         m.put("sellerName", sellerName == null ? "" : sellerName);
         m.put("status", o.getStatus());
+        m.put("paymentMode","simulation");
+        m.put("escrowDisplay",o.getEscrowDisplay());
         m.put("escrowStatus", o.getEscrowStatus());
         m.put("createdAt", o.getCreatedAt());
         m.put("paidAt", o.getPaidAt());

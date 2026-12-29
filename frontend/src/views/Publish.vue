@@ -117,9 +117,11 @@ onMounted(async () => {
   }
 })
 
+const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif' }
 function onChange(file, list) {
-  if (file.size > 5 * 1024 * 1024) {
-    ElMessage.warning('单张图片不能超过5MB')
+  const total = list.reduce((sum, item) => sum + (item.raw?.size || 0), 0)
+  if (!file.raw || !IMAGE_TYPES[file.raw.type] || file.size > 5 * 1024 * 1024 || total > 9.5 * 1024 * 1024 || list.length > 6) {
+    ElMessage.warning('仅支持 JPEG、PNG、GIF；最多6张，每张不超过5MB，总计不超过9.5MB')
     fileList.value = list.filter(f => f.uid !== file.uid)
   }
 }
@@ -129,6 +131,7 @@ function onExceed() {
 }
 
 async function onPublish() {
+  if (submitting.value) return
   // 价格必须显式判空，不能写 !form.price：输入框是 :min="0"（允许填 0 表示赠送），
   // 而 !0 为真，会把「0 元赠送」误判成「没填价格」直接拦下。
   const priceMissing = form.price === null || form.price === undefined || form.price === ''
@@ -143,10 +146,12 @@ async function onPublish() {
     return
   }
 
-  // A6 内容风控
+  submitting.value = true
+  // AI unavailable is not approval. Backend still applies rules and keeps listings pending manual audit.
   const risk = await checkContent()
   if (risk && risk.level === 'block') {
-    ElMessage.error({ message: risk.message, duration: 5000 })
+    ElMessage.error({ message: risk.message || '内容不符合规则', duration: 5000 })
+    submitting.value = false
     return
   }
   if (risk && risk.level === 'warn') {
@@ -155,9 +160,11 @@ async function onPublish() {
         type: 'warning', confirmButtonText: '我知道了，继续发布', cancelButtonText: '我去改改'
       })
     } catch {
+      submitting.value = false
       return
     }
   }
+  if (!risk || !risk.level) ElMessage.info('AI 审核暂不可用，商品提交后仍须人工审核，不会自动上架。')
 
   const formData = new FormData()
   formData.append('title', form.title.trim())
@@ -165,7 +172,7 @@ async function onPublish() {
   formData.append('price', form.price)
   formData.append('description', form.description.trim())
   fileList.value.forEach((f, i) => {
-    formData.append('images', f.raw, `image${i}.jpg`)
+    if (f.raw && IMAGE_TYPES[f.raw.type]) formData.append('images', f.raw, 'image' + i + '.' + IMAGE_TYPES[f.raw.type])
   })
 
   submitting.value = true
@@ -203,7 +210,7 @@ async function onPublish() {
     <el-card class="publish-card">
       <el-form label-position="top" @submit.prevent="onPublish">
         <el-form-item label="商品标题">
-          <el-input v-model="form.title" placeholder="请输入商品名称" />
+          <el-input v-model="form.title" maxlength="80" placeholder="请输入商品名称" />
         </el-form-item>
         <el-form-item label="商品分类">
           <el-select v-model="form.category" placeholder="请选择商品分类" style="width: 100%">
@@ -224,16 +231,16 @@ async function onPublish() {
           <div v-else class="field-tip">填好标题后点「参考价」，我按同类在售商品帮你估个价</div>
         </el-form-item>
         <el-form-item label="商品描述">
-          <el-input v-model="form.description" type="textarea" :rows="4"
+          <el-input v-model="form.description" type="textarea" :rows="4" maxlength="1000" show-word-limit
             placeholder="详细描述商品成色、使用情况等" />
         </el-form-item>
-        <el-form-item label="商品图片（最多6张）">
+        <el-form-item label="商品图片（JPEG / PNG / GIF，最多6张，总计9.5MB）">
           <el-upload
             ref="uploadRef"
             v-model:file-list="fileList"
             list-type="picture-card"
             :auto-upload="false"
-            accept="image/*"
+            accept="image/jpeg,image/png,image/gif"
             :limit="6"
             :on-change="onChange"
             :on-exceed="onExceed"

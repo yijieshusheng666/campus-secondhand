@@ -1,12 +1,12 @@
 <script setup>
-import { ref, watch, onMounted, onUnmounted, computed } from 'vue'
+import { ref, watch, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import request from './api'
 import ChatPanel from './components/ChatPanel.vue'
 import { navIcon, navTint } from './icons'
 import { avatarUrl } from './avatars'
-import { currentUser, patchUser, reloadUser, setUser } from './session'
+import { currentUser, sessionChecking, sessionRevision, logoutSession } from './session'
+import { protectedRedirect } from './router'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,28 +28,17 @@ const visibleNavs = computed(() => (user.value?.role === 'admin'
   ? [...navs, { path: '/admin', label: '管理端' }]
   : navs))
 
-// 兼容改动前登录的老会话：localStorage 里可能没有 role，补查一次并回写
-async function syncUserRole() {
-  const cached = user.value
-  if (!cached || cached.role || !cached.id) return
-  try {
-    const { data } = await request.get(`/users/${cached.id}`)
-    if (data?.role) {
-      patchUser({ role: data.role })
-    }
-  } catch (e) {
-    // 查不到就按普通用户处理
-  }
-}
-
-// 路由切换时刷新登录状态（登录/退出后界面同步）。
-// reloadUser 内部只在真的变了才替换对象，避免每次切页都把整个头部（含导航）重渲染。
-watch(() => route.path, reloadUser)
+// A cross-tab login/logout must hide private views immediately, not just on navigation.
+watch([currentUser, sessionChecking], ([next, checking]) => {
+  if (checking) return
+  const redirect = protectedRedirect(route, next)
+  if (redirect) router.replace(redirect)
+}, { flush: 'post' })
 
 // 悬浮智能客服：纯自控面板，不依赖任何 UI 库组件
 const chatVisible = ref(false)
-const fabTipVisible = ref(!localStorage.getItem('fabTipClosed'))
-const fabRef = ref(null)
+const fabTipVisible = ref(true)
+try { fabTipVisible.value = !localStorage.getItem('fabTipClosed') } catch { /* Optional preference only. */ }
 
 // 移动端隐藏悬浮客服按钮的页面。
 // 「消息」页本身就是一个聊天窗，底部还有输入框和发送按钮 ——
@@ -62,27 +51,12 @@ function toggleChat() {
   chatVisible.value = !chatVisible.value
   if (chatVisible.value) {
     fabTipVisible.value = false
-    localStorage.setItem('fabTipClosed', '1')
+    try { localStorage.setItem('fabTipClosed', '1') } catch { /* Optional preference only. */ }
   }
 }
 
-// 在 document 捕获阶段判断点击是否落在客服按钮范围：
-// 即使按钮被其它元素（如浏览器插件浮层）覆盖、或事件被 stopPropagation，也能正常打开
-function onDocumentClick(e) {
-  const el = fabRef.value
-  if (!el) return
-  const r = el.getBoundingClientRect()
-  if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-    toggleChat()
-  }
-}
-
-onMounted(() => {
-  document.addEventListener('click', onDocumentClick, true)
-  syncUserRole()
-})
-onUnmounted(() => document.removeEventListener('click', onDocumentClick, true))
-
+// Chat is below modal overlays; do not intercept document-level pointer events.
+watch(sessionRevision, () => { chatVisible.value = false })
 function onGoHome() {
   chatVisible.value = false
   router.push('/')
@@ -90,6 +64,7 @@ function onGoHome() {
 
 // 退出登录先二次确认，避免误点直接把登录态清了
 async function onLogout() {
+  chatVisible.value = false
   try {
     await ElMessageBox.confirm('退出后需要重新登录才能发布商品、下单和查看订单。确定退出吗？', '退出登录', {
       type: 'warning',
@@ -99,9 +74,11 @@ async function onLogout() {
   } catch {
     return
   }
-  setUser(null)
-  ElMessage.success('已退出登录')
-  router.push('/login')
+  try {
+    await logoutSession()
+    ElMessage.success('已退出登录')
+    router.replace('/login')
+  } catch { ElMessage.error('退出失败，请检查网络后重试') }
 }
 </script>
 
@@ -144,12 +121,13 @@ async function onLogout() {
     </header>
 
     <main class="main">
-      <router-view />
+      <router-view v-if="!sessionChecking || !!user || !route.meta.requiresAuth" :key="sessionRevision" />
+      <el-skeleton v-else :rows="3" animated />
     </main>
 
     <!-- 悬浮智能客服：传送到 body，彻底脱离页面布局与层叠上下文影响 -->
     <Teleport to="body">
-      <button ref="fabRef" class="chat-fab" :class="{ 'hide-on-mobile': hideFabOnMobile }" type="button" data-version="v3" title="智能客服 (v3)">
+      <button v-if="!user?.mustChangePassword && (!sessionChecking || !!user)" @click="toggleChat" class="chat-fab" :class="{ 'hide-on-mobile': hideFabOnMobile }" type="button" data-version="v3" title="智能客服 (v3)">
         <img class="chat-fab-icon" src="/images/icons/bot.svg" alt="智能客服" />
         <transition name="fade">
           <span v-if="fabTipVisible" class="fab-tip">有问题？问一问</span>
@@ -158,7 +136,7 @@ async function onLogout() {
 
       <transition name="slide">
         <div v-show="chatVisible" class="chat-widget">
-          <ChatPanel @close="chatVisible = false" @go-home="onGoHome" />
+          <ChatPanel v-if="!user?.mustChangePassword && (!sessionChecking || !!user)" :key="sessionRevision" @close="chatVisible = false" @go-home="onGoHome" />
         </div>
       </transition>
     </Teleport>
@@ -322,7 +300,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 2147483000;
+  z-index: 1500;
   transition: transform 0.2s;
   outline: none;
 }
@@ -341,7 +319,7 @@ body {
   border-radius: 16px;
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.18);
   overflow: hidden;
-  z-index: 2147483000;
+  z-index: 1500;
   display: flex;
   flex-direction: column;
 }

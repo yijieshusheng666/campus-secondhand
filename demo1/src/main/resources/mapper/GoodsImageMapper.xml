@@ -6,4 +6,14 @@
         INSERT INTO goods_images (goods_id, image_url)
         VALUES (#{goodsId}, #{imageUrl})
     </insert>
+    <select id="findGoodsIdsByUrl" resultType="long">
+      SELECT goods_id FROM goods_images WHERE image_url=#{url} LIMIT 20
+    </select>
+    <select id="findReferencedUrls" resultType="string">
+      SELECT DISTINCT image_url FROM goods_images WHERE image_url IN
+      <foreach collection="urls" item="url" open="(" separator="," close=")">#{url}</foreach>
+    </select>
+    <select id="existsByUrl" resultType="boolean">
+      SELECT EXISTS(SELECT 1 FROM goods_images WHERE image_url=#{url})
+    </select>
 </mapper>

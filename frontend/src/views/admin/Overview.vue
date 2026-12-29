@@ -15,12 +15,14 @@ const stats = ref(null)
 const ai = ref(null)
 const aiOffline = ref(false)
 const loading = ref(true)
+const risk = ref(null)
 
 async function load() {
   loading.value = true
-  const [s, a] = await Promise.allSettled([
+  const [s, a, r] = await Promise.allSettled([
     request.get('/admin/stats/overview'),
-    request.get('/ai/ops/stats/summary')
+    request.get('/ai/ops/stats/summary'),
+    request.get('/admin/risk/signals')
   ])
   stats.value = s.status === 'fulfilled' && s.value.data?.success ? s.value.data : null
   if (a.status === 'fulfilled' && a.value.data?.available !== false) {
@@ -30,6 +32,7 @@ async function load() {
     ai.value = null
     aiOffline.value = true
   }
+  risk.value = r.status === 'fulfilled' && r.value.data?.success ? r.value.data.data || r.value.data : null
   loading.value = false
 }
 
@@ -48,10 +51,10 @@ const cards = computed(() => {
     { label: '用户总数', value: u.total ?? '—', hint: `已实名 ${u.verified ?? 0} · 管理员 ${u.admins ?? 0}` },
     { label: '商品总数', value: g.total ?? '—', hint: `在售 ${g.onSale ?? 0} · 待审核 ${g.pending ?? 0}` },
     { label: '订单总数', value: o.totalCount ?? '—', hint: `已完成 ${o.completedCount ?? 0} 单` },
-    { label: '成交额', value: o.completedAmount != null ? `¥${money(o.completedAmount)}` : '—',
-      hint: o.totalAmount != null ? `订单总额 ¥${money(o.totalAmount)}` : '暂无数据' },
+    { label: '已完成模拟金额', value: o.completedAmount != null ? `¥${money(o.completedAmount)}` : '—',
+      hint: o.totalAmount != null ? `模拟订单总额 ¥${money(o.totalAmount)}` : '暂无数据' },
     { label: '助手问答', value: aiSummary ? aiSummary.total ?? 0 : '—',
-      hint: aiSummary ? `成功率 ${pct(aiSummary.successRate)}` : aiOffline.value ? 'AI 服务未启动' : '加载中' },
+      hint: aiSummary ? `非拒答占比 ${pct(aiSummary.successRate)}` : aiOffline.value ? 'AI 服务未启动' : '加载中' },
     { label: '知识条目', value: aiSummary ? aiSummary.knowledgeCount ?? 0 : '—',
       hint: aiSummary ? `${aiSummary.embeddingMode || '-'} 索引` : aiOffline.value ? 'AI 服务未启动' : '加载中' }
   ]
@@ -91,11 +94,12 @@ onMounted(load)
 
     <el-alert
       v-if="aiOffline" type="warning" show-icon :closable="false"
-      title="AI 服务未运行，助手相关指标不可用"
-      description="启动 ai-service（8000 端口）后刷新本页即可。平台业务指标不受影响。"
+      title="AI 服务暂不可用，助手相关指标无法读取"
+      description="稍后刷新本页重试。"
       class="mb"
     />
 
+    <el-alert title="订单金额与结算指标仅为模拟，不代表真实资金流水。" type="info" :closable="false" show-icon class="mb" />
     <el-row :gutter="12">
       <el-col :xs="24" :lg="14">
         <el-card shadow="never" class="mb">
@@ -159,6 +163,19 @@ onMounted(load)
         </el-card>
       </el-col>
     </el-row>
+    <el-card shadow="never" class="mb">
+      <div class="card-head"><h3>交易风险线索 · 待人工复核</h3></div>
+      <el-alert title="重复交易、频繁占用与不利裁定是风险线索，不直接认定欺诈。请核对具体业务上下文后处理。" type="info" :closable="false" />
+      <el-empty v-if="!risk" description="暂未取得风险线索数据" :image-size="60" />
+      <template v-else>
+        <h4>重复交易组合（{{ risk.repeatedPairs?.length || 0 }} 条）</h4>
+        <p v-for="(r, i) in risk.repeatedPairs" :key="i">用户 #{{ r.userA }} 与 #{{ r.userB }}：近30日完成 {{ r.completedCount }} 笔</p>
+        <h4>频繁预订或取消（{{ risk.reservationAbuse?.length || 0 }} 条）</h4>
+        <p v-for="(r, i) in risk.reservationAbuse" :key="i">用户 #{{ r.userId }}：近24小时取消 {{ r.cancelledCount }} 笔</p>
+        <h4>不利纠纷裁定（{{ risk.adverseRulings?.length || 0 }} 条）</h4>
+        <p v-for="(r, i) in risk.adverseRulings" :key="i">用户 #{{ r.userId }}：近30日 {{ r.adverseCount }} 条不利裁定</p>
+      </template>
+    </el-card>
   </div>
 </template>
 

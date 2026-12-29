@@ -10,10 +10,14 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+import com.example.demo.auth.PasswordPolicy;
 
 import com.example.demo.entity.Category;
 import com.example.demo.entity.Goods;
@@ -27,7 +31,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
- * 启动时初始化：内置账号（admin / test）、默认商品分类、示例商品。
+ * 启动时初始化：默认分类；显式首装管理员及仅开发/测试环境演示数据。
  *
  * <p>示例商品从 {@code resources/seed-goods.json} 读，改数据不用改代码。</p>
  */
@@ -49,17 +53,41 @@ public class DataInitializer implements CommandLineRunner {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
+    @Value("${app.bootstrap.admin-stuid:}") private String adminStuid;
+    @Value("${app.bootstrap.admin-password:}") private String adminPassword;
+    @Value("${app.bootstrap.demo:false}") private boolean demo;
+    @Value("${app.bootstrap.demo-password:}") private String demoPassword;
+    @Autowired private Environment environment;
+
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public void run(String... args) throws Exception {
         logger.info("开始初始化数据...");
 
         ensureCategories();
-        // 1) 内置账号：admin（平台管理员）+ test（普通用户）
-        User admin = ensureUser("管理员", "admin", "admin123", "admin");
-        User testUser = ensureUser("测试用户", "test", "test123", "user");
+        // Explicit first-install provisioning only. An existing user's role/password is never restored.
+        if (demo && (environment.acceptsProfiles(Profiles.of("prod", "production"))
+                || !environment.acceptsProfiles(Profiles.of("dev", "test"))))
+            throw new IllegalStateException("Demo seeds require the dev or test profile");
+        if (adminStuid.isBlank() != adminPassword.isBlank())
+            throw new IllegalStateException("Administrator bootstrap requires both stuid and password");
+        if (!adminStuid.isBlank() && (!adminStuid.matches("[A-Za-z0-9]{4,20}") || !PasswordPolicy.isStrong(adminPassword)))
+            throw new IllegalStateException("Administrator bootstrap credentials are invalid");
+        if (demo && !PasswordPolicy.isStrong(demoPassword))
+            throw new IllegalStateException("Demo account requires an explicitly configured strong password");
+
+        User admin = null;
+        User testUser = null;
+        if (userMapper.countAll() == 0 && !adminStuid.isBlank()) {
+            admin = ensureUser("管理员", adminStuid, adminPassword, "admin");
+            if (demo && !"test".equalsIgnoreCase(adminStuid))
+                testUser = ensureUser("测试用户", "test", demoPassword, "user");
+        }
+        if (userMapper.countAdmins() == 0)
+            logger.warn("No administrator account exists. Configure first-install credentials for an empty database or use a trusted operator recovery procedure.");
 
         // 2) 商品数据：首次启动写入示例库；老库有数据时跳过
-        if (goodsMapper.countAll() == 0 && admin != null && testUser != null) {
+        if (demo && goodsMapper.countAll() == 0 && admin != null && testUser != null) {
             Map<String, User> owners = new HashMap<>();
             owners.put("admin", admin);
             owners.put("test", testUser);
@@ -120,8 +148,7 @@ public class DataInitializer implements CommandLineRunner {
     }
 
     /**
-     * 保证账号存在；若老库账号的 role 字段为空（旧库兼容），启动时回填一次。
-     * 判据是「这个学号是否已存在」，与表里有多少人无关。
+     * 创建首装账号，已存在时不修改角色或密码。
      */
     private User ensureUser(String username, String stuid, String password, String role) {
         User existing = userMapper.findByStuid(stuid);
@@ -139,10 +166,7 @@ public class DataInitializer implements CommandLineRunner {
             logger.info("初始化用户：{}，ID：{}", u.getUsername(), u.getId());
             return u;
         }
-        if (role != null && !role.equals(existing.getRole())) {
-            existing.setRole(role);
-            userMapper.update(existing);
-        }
+        // Never restore privileges or passwords of an existing account.
         return existing;
     }
 

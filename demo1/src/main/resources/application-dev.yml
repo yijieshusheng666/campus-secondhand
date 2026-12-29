@@ -1,0 +1,7 @@
+# Explicit local-only development profile. Use environment variables or an
+# external ./config/application-dev.properties file for real credentials.
+app:
+  auth:
+    cookie-secure: false
+  cors:
+    allowed-origins: http://localhost:5173,http://127.0.0.1:5173,http://[::1]:5173,http://localhost:8091,http://127.0.0.1:8091

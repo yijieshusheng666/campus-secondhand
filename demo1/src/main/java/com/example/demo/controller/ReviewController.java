@@ -28,6 +28,8 @@ import com.example.demo.mapper.ReviewMapper;
 import com.example.demo.mapper.UserMapper;
 import com.example.demo.service.CreditService;
 import com.example.demo.web.ApiResponses;
+import com.example.demo.web.RequestUtils;
+import com.example.demo.web.PageBounds;
 
 /**
  * 双向评价与信用分（B3）。
@@ -59,14 +61,14 @@ public class ReviewController {
     @PostMapping
     @Transactional
     public ResponseEntity<?> create(@RequestBody Map<String, Object> body) {
-        if (body.get("orderId") == null) {
+        if (RequestUtils.longOf(body,"orderId") == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("缺少订单或用户标识"));
         }
-        Long orderId = Long.valueOf(body.get("orderId").toString());
+        Long orderId = RequestUtils.longOf(body,"orderId");
         // 评价人取自 token：从前读 body 里的 reviewerId，等于可以冒充买卖任意一方去给自己刷分
         Long reviewerId = AuthContext.requireUserId();
 
-        Order order = orderMapper.findById(orderId);
+        Order order = orderMapper.findByIdForUpdate(orderId);
         if (order == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("订单不存在"));
         }
@@ -128,20 +130,23 @@ public class ReviewController {
 
     // 我收到的评价 + 我发出的评价 + 信用概览（口径固定为当前登录用户）
     @GetMapping
-    public ResponseEntity<?> list() {
-        Long userId = AuthContext.requireUserId();
+    public ResponseEntity<?> list(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size) {
+        Long userId=AuthContext.requireUserId();
+        PageBounds b=PageBounds.of(page,size);
         List<Map<String, Object>> received = new ArrayList<>();
-        for (Review review : reviewMapper.findByRevieweeId(userId)) {
+        for (Review review : reviewMapper.findReceivedPage(userId,b.size(),b.offset())) {
             received.add(view(review));
         }
         List<Map<String, Object>> sent = new ArrayList<>();
-        for (Review review : reviewMapper.findByReviewerId(userId)) {
+        for (Review review : reviewMapper.findSentPage(userId,b.size(),b.offset())) {
             sent.add(view(review));
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("success", true);
         result.put("data", received);
         result.put("sent", sent);
+        result.put("page",b.page());
+        result.put("size",b.size());
         result.put("credit", creditService.summaryOf(userId));
         return ResponseEntity.ok(result);
     }
@@ -149,7 +154,10 @@ public class ReviewController {
     // 这笔订单我评价过没有（前端据此决定按钮文案）。"我"取自 token，不再接受外部 reviewerId
     @GetMapping("/order")
     public ResponseEntity<?> byOrder(@RequestParam Long orderId) {
-        Long reviewerId = AuthContext.requireUserId();
+        Long reviewerId=AuthContext.requireUserId();
+        Order o=orderMapper.findById(orderId);
+        if(o==null||(!reviewerId.equals(o.getBuyerId())&&!reviewerId.equals(o.getSellerId())))
+            return ResponseEntity.notFound().build();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("success", true);
         result.put("reviewed", reviewMapper.countByOrderIdAndReviewerId(orderId, reviewerId) > 0);
@@ -158,31 +166,26 @@ public class ReviewController {
 
     // 某件商品收到的评价 + 评分汇总（商品详情页展示用）
     @GetMapping("/goods/{goodsId}")
-    public ResponseEntity<?> byGoods(@PathVariable Long goodsId) {
-        List<Review> reviews = reviewMapper.findByGoodsId(goodsId);
-
-        double sum = 0;
-        int buyers = 0;
-        int sellers = 0;
-        for (Review review : reviews) {
-            sum += review.getScore() == null ? 0 : review.getScore();
-            if ("buyer".equals(review.getRole())) {
-                buyers++;
-            } else {
-                sellers++;
-            }
-        }
-
-        Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("count", reviews.size());
-        summary.put("avgScore", reviews.isEmpty() ? 0 : Math.round(sum / reviews.size() * 10) / 10.0);
-        summary.put("fromBuyers", buyers);      // 买家评卖家
-        summary.put("fromSellers", sellers);    // 卖家评买家
+    public ResponseEntity<?> byGoods(@PathVariable Long goodsId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size) {
+        Goods goods=goodsMapper.findById(goodsId);
+        if(goods==null||(!Goods.STATUS_ON_SALE.equals(goods.getStatus())&&!AuthContext.isAdmin()
+              &&!java.util.Objects.equals(AuthContext.userIdOrNull(),goods.getUserId())
+              &&!orderMapper.existsParticipant(goodsId,AuthContext.userIdOrNull())))
+            return ResponseEntity.notFound().build();
+        PageBounds b=PageBounds.of(page,size);
+        List<Review> reviews=reviewMapper.findGoodsPage(goodsId,b.size(),b.offset());
+        Map<String,Object> aggregate=reviewMapper.goodsSummary(goodsId);
+        Map<String,Object> summary=new LinkedHashMap<>();
+        summary.put("count",num(aggregate,"review_count").longValue());
+        summary.put("avgScore",Math.round(num(aggregate,"avg_score").doubleValue()*10)/10.0);
+        summary.put("fromBuyers",num(aggregate,"buyer_count").longValue());
+        summary.put("fromSellers",num(aggregate,"seller_count").longValue());
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("success", true);
         result.put("summary", summary);
         result.put("data", viewList(reviews));
+        result.put("page",b.page()); result.put("size",b.size());
         return ResponseEntity.ok(result);
     }
 
@@ -199,7 +202,7 @@ public class ReviewController {
     private Map<String, Object> view(Review review) {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("id", review.getId());
-        item.put("orderId", review.getOrderId());
+        if (AuthContext.isAdmin()||java.util.Objects.equals(AuthContext.userIdOrNull(),review.getReviewerId())||java.util.Objects.equals(AuthContext.userIdOrNull(),review.getRevieweeId())) item.put("orderId",review.getOrderId());
         item.put("score", review.getScore());
         item.put("content", review.getContent());
         item.put("role", review.getRole());
@@ -227,14 +230,18 @@ public class ReviewController {
         return user != null ? user.getUsername() : "匿名同学";
     }
 
+    private Number num(Map<String,Object> m,String key) {
+        Object value=m==null?null:m.get(key);
+        return value instanceof Number n?n:0;
+    }
     private Integer parseScore(Object raw) {
         if (raw == null) {
             return null;
         }
         try {
-            int score = (int) Math.round(Double.parseDouble(raw.toString()));
+            int score = new java.math.BigDecimal(raw.toString()).intValueExact();
             return (score >= 1 && score <= 5) ? score : null;
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException | ArithmeticException e) {
             return null;
         }
     }

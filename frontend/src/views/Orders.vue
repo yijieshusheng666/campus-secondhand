@@ -3,14 +3,19 @@ import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
-import { escrowTag, statusTag } from '../constants/order'
+import { escrowTag, statusTag, escrowLabel } from '../constants/order'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import ReviewDialog from '../components/ReviewDialog.vue'
+import PageNav from '../components/PageNav.vue'
+import UserDisputes from '../components/UserDisputes.vue'
 import { statusIcon, escrowIcon, actionIcon } from '../icons'
 import { formatTime } from '../utils/format'
 
 const router = useRouter()
 const orders = ref([])
+const PAGE_SIZE = 20
+const page = ref(1)
+const disputesPanel = ref(null)
 const loading = ref(false)
 const user = useCurrentUser()
 
@@ -21,12 +26,13 @@ const actionApi = useApiRequest('操作失败，请检查后端服务')
 // statusTag / escrowTag 来自 src/constants/order.js（曾与 User.vue 各抄一份导致配色漂移）
 // formatTime 来自 src/utils/format.js（曾在 5 个页面各写一份，精度各不相同）
 
-async function loadOrders() {
+async function loadOrders(next = page.value) {
+  page.value = typeof next === 'number' ? next : 1
   if (!user.value) return
   loading.value = true
   try {
-    const { data } = await ordersApi.get('/orders', { params: { userId: user.value.id, role: 'buyer' } })
-    orders.value = data
+    const { data } = await ordersApi.get('/orders', { params: { role: 'buyer', page: page.value, size: PAGE_SIZE } })
+    orders.value = Array.isArray(data) ? data : []
   } catch (e) {
     // useApiRequest 已统一提示
   } finally {
@@ -42,12 +48,12 @@ function myActions(order) {
 
 // 各流转的确认文案：担保交易的关键节点要说清楚钱去哪了
 const ACTION_TIPS = {
-  '待发货': '确认付款吗？付款后货款由平台托管，等你确认收货才会打给卖家。',
+  '待发货': '确认模拟付款吗？此操作仅推进演示订单状态，不会扣款，也没有真实资金托管。',
   '已取消': '确定取消这笔订单吗？商品会重新上架。',
   '已发货': '确认已经发货了吗？',
-  '已完成': '确认已经收到宝贝了吗？确认后平台会把货款打给卖家。',
+  '已完成': '确认收到商品吗？仅记录模拟结算状态，不进行真实放款。',
   '退款中': '确定申请退款吗？',
-  '已退款': '同意买家的退款申请吗？货款将退回买家，商品重新上架。'
+  '已退款': '同意买家的退款申请吗？仅记录模拟退款，不会进行真实转账；符合恢复条件的商品重新上架。'
 }
 
 // —— B4 申请平台介入：需要填理由，所以不走通用的状态流转，单独走纠纷接口 ——
@@ -68,7 +74,6 @@ async function submitDispute() {
   try {
     const { data } = await disputeApi.post('/disputes', {
       orderId: disputeOrder.value.id,
-      initiatorId: user.value.id,
       reason: disputeForm.value.reason,
       detail: disputeForm.value.detail
     })
@@ -77,6 +82,7 @@ async function submitDispute() {
       disputeVisible.value = false
       await loadOrders()
       loadReviewedFlags()
+      disputesPanel.value?.reload()
     } else {
       ElMessage.error(data.message || '提交失败')
     }
@@ -101,8 +107,7 @@ async function handleAction(order, action) {
   }
   try {
     const { data } = await actionApi.put(`/orders/${order.id}/status`, {
-      status: action.status,
-      userId: user.value.id
+      status: action.status
     })
     if (data.success) {
       ElMessage.success(data.message || '操作成功')
@@ -129,7 +134,7 @@ async function loadReviewedFlags() {
       // silent：这是「已完成订单逐笔查评价标记」的循环，一笔失败就该当未评价处理；
       // 不 silent 的话 AI/后端抖动时会一次性弹出十几条错误提示
       const { data } = await ordersApi.get('/reviews/order', {
-        params: { orderId: order.id, reviewerId: user.value.id },
+        params: { orderId: order.id },
         silent: true
       })
       if (data.reviewed) flags.add(order.id)
@@ -167,6 +172,7 @@ onMounted(async () => {
     </div>
 
     <div v-else v-loading="loading">
+      <el-alert type="info" title="模拟担保交易 · 不发生真实支付、托管、退款或放款" :closable="false" show-icon style="margin-bottom:12px" />
       <el-empty v-if="!loading && orders.length === 0" description="暂无订单" />
       <el-card v-for="order in orders" :key="order.id" class="order-card" shadow="never">
         <div class="order-header">
@@ -174,7 +180,7 @@ onMounted(async () => {
           <div class="order-tags">
             <el-tag size="small" :type="escrowTag[order.escrowStatus] || 'info'">
               <img  loading="lazy" v-if="escrowIcon(order.escrowStatus)" class="tag-icon" :src="escrowIcon(order.escrowStatus)" alt="">
-              资金：{{ order.escrowStatus || '—' }}
+              模拟资金：{{ order.escrowDisplay || escrowLabel(order.escrowStatus) }}
             </el-tag>
             <el-tag :type="statusTag[order.status] || 'info'">
               <img  loading="lazy" v-if="statusIcon(order.status)" class="tag-icon" :src="statusIcon(order.status)" alt="">
@@ -194,17 +200,17 @@ onMounted(async () => {
           <div><strong>地址：</strong>{{ order.address }}</div>
         </div>
         <div class="order-footer">
-          <span class="order-time">下单时间：{{ formatTime(order.createdAt) }}</span>
+          <span class="order-time">下单时间：{{ formatTime(order.createdAt) }}<br v-if="order.status === '待付款'"><span v-if="order.status === '待付款'">30分钟内模拟付款，超时取消</span></span>
           <div class="order-actions">
             <!-- 状态机给什么按钮就渲染什么：非法操作在界面上根本不会出现 -->
             <el-button v-for="a in myActions(order)" :key="a.status" size="small"
               :type="a.status === '已取消' || a.status === '退款中' ? 'danger' : 'primary'"
               :plain="a.status === '已取消' || a.status === '退款中'"
               @click="handleAction(order, a)">
-              <img  loading="lazy" v-if="actionIcon(a.label)" class="btn-icon" :src="actionIcon(a.label)" alt="">{{ a.label }}
+              <img  loading="lazy" v-if="actionIcon(a.label)" class="btn-icon" :src="actionIcon(a.label)" alt="">{{ a.status === '待发货' ? '模拟付款' : a.label }}
             </el-button>
             <span v-if="order.status === '退款中'" class="order-hint">等待卖家处理退款</span>
-            <span v-if="order.status === '仲裁中'" class="order-hint">平台处理中，货款已冻结</span>
+            <span v-if="order.status === '仲裁中'" class="order-hint">平台处理中（模拟资金状态）</span>
             <template v-if="order.status === '已完成'">
               <el-tag v-if="reviewedOrders.has(order.id)" size="small" type="success">已评价</el-tag>
               <el-button v-else size="small" type="primary" plain @click="openReview(order)">
@@ -214,6 +220,8 @@ onMounted(async () => {
           </div>
         </div>
       </el-card>
+      <PageNav :page="page" :size="PAGE_SIZE" :count="orders.length" :loading="loading" @change="async p => { await loadOrders(p); loadReviewedFlags() }" />
+      <UserDisputes ref="disputesPanel" />
     </div>
 
     <!-- B3 评价卖家（共用组件）：未登录时不渲染，否则 :user-id="user.id" 会在 user 为 null 时抛错 -->
@@ -233,7 +241,7 @@ onMounted(async () => {
         <el-input v-model="disputeForm.detail" type="textarea" :rows="3" maxlength="500" show-word-limit
           placeholder="说明一下具体情况，比如货物与描述不符的地方（选填）" />
         <p class="dispute-note">
-          提交后订单进入「仲裁中」，货款冻结在平台，由平台管理员裁定。
+          提交后订单进入「仲裁中」，由管理员依据提交的证据裁定；本项目只有模拟资金状态，不冻结真实货款。
         </p>
       </div>
       <template #footer>

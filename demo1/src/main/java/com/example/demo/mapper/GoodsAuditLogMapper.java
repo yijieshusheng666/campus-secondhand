@@ -12,5 +12,7 @@ public interface GoodsAuditLogMapper {
 
     int insert(GoodsAuditLog log);
 
-    List<GoodsAuditLog> findByGoodsId(@Param("goodsId") Long goodsId);
+    List<GoodsAuditLog> findGoodsPage(@Param("goodsId") Long goodsId,@Param("limit") int limit,@Param("offset") long offset);
+
+    @Deprecated default List<GoodsAuditLog> findByGoodsId(Long goodsId){return findGoodsPage(goodsId,100,0); }
 }

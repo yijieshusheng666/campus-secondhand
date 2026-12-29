@@ -1,174 +1,130 @@
 package com.example.demo.auth;
 
 import java.io.IOException;
-import java.util.List;
-
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
+import java.time.Duration;
+import java.util.Set;
+import org.springframework.http.*;
 import org.springframework.stereotype.Component;
-import org.springframework.util.AntPathMatcher;
-import org.springframework.web.servlet.HandlerInterceptor;
-
+import org.springframework.web.servlet.AsyncHandlerInterceptor;
+import org.springframework.web.servlet.HandlerMapping;
 import com.example.demo.entity.User;
 import com.example.demo.mapper.UserMapper;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.http.*;
 
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-
-/**
- * 统一鉴权入口。三条规则：
- * <ol>
- *   <li>白名单（登录注册、浏览商品、看评价、智能客服等）不需要 token；</li>
- *   <li>其余 {@code /api/**} 一律要求有效 token；</li>
- *   <li>管理端/运营端（{@code /api/admin/**}、{@code /api/ai/ops/**}、{@code /api/ai/reindex}）
- *       额外要求 {@code role=admin}。</li>
- * </ol>
- *
- * <p>为什么必须集中在拦截器里：以前每个接口各自从请求体取 {@code userId}，
- * 等于「谁调用谁说了算」——任意人传一个 id 就能以他人名义下单、删商品、裁定纠纷，
- * 而 {@code DisputeController} 里那句「校验 handler 是不是 admin」也只是在核对
- * 攻击者自己传进来的 id。</p>
- */
 @Component
-public class AuthInterceptor implements HandlerInterceptor {
-
-    private static final AntPathMatcher MATCHER = new AntPathMatcher();
-
-    /** 方法 + 路径白名单。路径用 Ant 风格，{@code *} 匹配单段。 */
-    private static final List<String[]> PUBLIC = List.of(
-            new String[]{"POST", "/api/login"},
-            new String[]{"POST", "/api/register"},
-            new String[]{"GET", "/api"},
-            new String[]{"GET", "/api/goods"},
-            new String[]{"GET", "/api/goods/*"},
-            new String[]{"GET", "/api/categories"},
-            new String[]{"GET", "/api/users/*"},
-            new String[]{"GET", "/api/reviews/goods/*"},
-            new String[]{"GET", "/api/reviews/credit"},
-            new String[]{"GET", "/api/wanted/open"},
-            new String[]{"POST", "/api/recommend"},
-            new String[]{"GET", "/api/ai/search"},
-            new String[]{"GET", "/api/ai/price-suggest"},
-            // 智能客服悬浮按钮对所有访客可见（App.vue 的 FAB 没有登录门槛），
-            // 所以这两条不能要求登录，否则匿名访客一点就是 401。
-            new String[]{"POST", "/api/ai/chat"},
-            new String[]{"POST", "/api/ai/chat/stream"}
-    );
-
-    /**
-     * 仅管理员可访问。
-     *
-     * <p>纠纷列表与裁定两个接口挂在 {@code /api/disputes} 下而不是 {@code /api/admin}，
-     * 但它们是管理端专用（待处理纠纷列表、裁定退款/放款），所以必须在这里显式列出——
-     * 只按路径前缀判断会漏掉它们。</p>
-     */
-    private static final List<String> ADMIN_ONLY = List.of(
-            "/api/admin/**",
-            "/api/ai/ops/**",
-            "/api/ai/reindex",
-            "/api/disputes/pending",
-            "/api/disputes/*/rule"
-    );
-
+public class AuthInterceptor implements AsyncHandlerInterceptor {
+    // Compare Spring's resolved handler pattern, not client spelling or broad wildcards.
+    private static final Set<String> PUBLIC_GET=Set.of(
+            "/api", "/api/goods", "/api/goods/{id}", "/api/categories", "/api/users/{id}",
+            "/api/reviews/goods/{goodsId}", "/api/reviews/credit", "/api/wanted/open",
+            "/api/ai/search", "/api/ai/price-suggest", "/api/ai/health", "/uploads/{filename:.+}");
+    private static final Set<String> PUBLIC_POST=Set.of(
+            "/api/login", "/api/register", "/api/recommend", "/api/ai/chat", "/api/ai/chat/stream",
+            "/api/auth/logout");
+    private static final Set<String> CHANGE_ONLY=Set.of(
+            "/api/auth/change-password","/api/auth/me","/api/auth/logout","/api/login","/api/register");
+    private static final Set<String> EXPENSIVE_AI=Set.of(
+            "/api/ai/chat","/api/ai/chat/stream","/api/ai/vision","/api/ai/summarize","/api/ai/negotiate",
+            "/api/ai/moderate","/api/ai/reindex","/api/ai/ops/kb/import","/api/ai/ops/kb/reindex");
     private final TokenService tokens;
-    private final UserMapper userMapper;
-
-    public AuthInterceptor(TokenService tokens, UserMapper userMapper) {
-        this.tokens = tokens;
-        this.userMapper = userMapper;
+    private final UserMapper users;
+    private final AuthSessionService sessions;
+    private final RequestRateLimiter rate;
+    private final SecurityOrigins origins;
+    public AuthInterceptor(TokenService tokens, UserMapper users, AuthSessionService sessions,
+                           RequestRateLimiter rate, SecurityOrigins origins) {
+        this.tokens=tokens; this.users=users; this.sessions=sessions; this.rate=rate; this.origins=origins;
     }
 
-    @Override
-    public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler)
-            throws IOException {
-        String path = request.getRequestURI();
-        String method = request.getMethod();
+    @Override public boolean preHandle(HttpServletRequest req, HttpServletResponse res, Object handler) throws IOException {
+        AuthContext.clear();
+        if (req.getDispatcherType()==DispatcherType.ERROR || "OPTIONS".equals(req.getMethod())) return true;
+        String path = String.valueOf(req.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE));
+        String method=req.getMethod();
+        boolean read="GET".equals(method)||"HEAD".equals(method);
+        // All API mutations are protected against cross-site form submissions and login CSRF.
+        if (!read && (!"1".equals(req.getHeader("X-CSRF-Guard")) || !origins.allowed(req)))
+            return reject(res, HttpStatus.FORBIDDEN,"CSRF_REJECTED","请求来源未获授权");
 
-        // 只对「真正来自客户端的那一次派发」做鉴权。
-        //
-        // 容器内部的转发必须放行：任何 handler 里抛异常、或调 response.sendError(...)，
-        // 都会触发一次 ERROR 派发到 /error；如果那次也拦，真实的 400/404/500 会被替换成一个
-        // 与原因毫无关系的「请先登录」，排查时完全看不出发生了什么（实测：匿名请求
-        // /api/reviews/credit 少了必填参数本应 400，却被这里回成 401）。
-        // 注意这不构成绕过：ERROR 派发只可能由已经过一次 REQUEST 鉴权的请求触发。
-        if (request.getDispatcherType() != jakarta.servlet.DispatcherType.REQUEST) {
-            return true;
+        // Per-IP and per-account guards run before expensive password / model calls.
+        boolean initial=req.getDispatcherType()==DispatcherType.REQUEST;
+        String ip=req.getRemoteAddr(); // Only the configured trusted proxy may supply the parsed remote address.
+        if (initial && path.equals("/api/login")) {
+            int retry=rate.acquire("login-ip:"+ip,30,Duration.ofMinutes(10));
+            if(retry>0)return limited(res,retry);
+        }
+        if(initial && path.equals("/api/register")) {
+            int retry=rate.acquire("register-ip:"+ip,10,Duration.ofMinutes(10));
+            if(retry>0)return limited(res,retry);
         }
 
-        // CORS 预检不带自定义请求头，若在这里拦掉浏览器会报跨域失败
-        if ("OPTIONS".equals(method)) {
-            return true;
+        AuthUser principal=tokens.verify(AuthCookie.extract(req));
+        if(principal!=null) {
+            User db=users.findById(principal.id());
+            if(db==null || !Boolean.TRUE.equals(db.getEnabled())
+                || !tokens.matchesCredential(db.getPassword(),principal.credentialVersion())
+                || !sessions.active(principal)) principal=null;
+            else principal=new AuthUser(db.getId(),db.getRole(),principal.credentialVersion(),
+                    principal.jti(),principal.expiresAtEpoch(),db.getMustChangePassword());
         }
+        boolean publicPath=(read && PUBLIC_GET.contains(path)) || ("POST".equals(method) && PUBLIC_POST.contains(path));
+        if(!publicPath && principal==null)
+            return reject(res,HttpStatus.UNAUTHORIZED,"UNAUTHENTICATED","请先登录");
+        if(principal!=null && principal.mustChangePassword() && !CHANGE_ONLY.contains(path))
+            return reject(res,HttpStatus.FORBIDDEN,"PASSWORD_CHANGE_REQUIRED","必须先修改临时或弱密码");
+        if(isAdminOnly(path) && (principal==null || !principal.isAdmin()))
+            return reject(res,HttpStatus.FORBIDDEN,"FORBIDDEN","需要管理员权限");
 
-        AuthUser user = tokens.verify(extractToken(request));
-        if (user != null) {
-            // 账号被禁用/删除后，已签发的 token 必须立刻失效；角色也以数据库为准，
-            // 这样管理员把某个账号降级后，旧 token 不会继续保留管理员权限。
-            User dbUser = userMapper.findById(user.id());
-            if (dbUser == null || !dbUser.getEnabled()) {
-                user = null;
-            } else {
-                user = new AuthUser(dbUser.getId(), dbUser.getRole());
+        if(initial) {
+            int retry=0;
+            if(path.startsWith("/api/ai/") || path.equals("/api/recommend")) {
+                boolean expensive=EXPENSIVE_AI.contains(path);
+                String bucket=expensive?"ai-expensive":"ai-light";
+                // Global cap complements per-IP and per-user budgets when many accounts are used.
+                Duration five=Duration.ofMinutes(5);
+                RequestRateLimiter.Limit globalLimit=new RequestRateLimiter.Limit(bucket+":global",expensive?300:1500,five);
+                RequestRateLimiter.Limit ipLimit=new RequestRateLimiter.Limit(bucket+":ip:"+ip,expensive?60:180,five);
+                retry=principal==null?rate.acquireAll(globalLimit,ipLimit):rate.acquireAll(globalLimit,ipLimit,
+                        new RequestRateLimiter.Limit(bucket+":user:"+principal.id(),expensive?20:120,five));
+            } else if (path.equals("/api/messages") && "POST".equals(method) && principal!=null) {
+                retry=rate.acquireAll(new RequestRateLimiter.Limit("message-ip:"+ip,120,Duration.ofMinutes(1)),
+                        new RequestRateLimiter.Limit("message-user:"+principal.id(),20,Duration.ofMinutes(1)));
+            } else if(path.equals("/api/auth/change-password") && principal!=null) {
+                retry=rate.acquire("password-user:"+principal.id(),5,Duration.ofMinutes(10));
+            } else if(path.equals("/api/user/verify") && principal!=null) {
+                retry=rate.acquire("verify-user:"+principal.id(),5,Duration.ofMinutes(30));
             }
+            if(retry>0)return limited(res,retry);
         }
-        if (user != null) {
-            AuthContext.set(user);
-        }
-
-        if (isPublic(method, path)) {
-            return true;
-        }
-        if (user == null) {
-            return reject(response, HttpStatus.UNAUTHORIZED, "请先登录");
-        }
-        if (isAdminOnly(path) && !user.isAdmin()) {
-            return reject(response, HttpStatus.FORBIDDEN, "需要管理员权限");
-        }
+        if(principal!=null)AuthContext.set(principal);
+        if(path.startsWith("/api/")) res.setHeader(HttpHeaders.CACHE_CONTROL,"no-store");
         return true;
     }
 
-    @Override
-    public void afterCompletion(HttpServletRequest request, HttpServletResponse response,
-                                Object handler, Exception ex) {
-        // 线程会被容器复用，不清会串到下一个请求上
+    private boolean isAdminOnly(String path) {
+        return path.startsWith("/api/admin/")||path.equals("/api/admin")
+                ||path.startsWith("/api/ai/ops/")||path.equals("/api/ai/reindex")
+                ||path.equals("/api/disputes/pending")||path.equals("/api/disputes/{id}/rule");
+    }
+
+    @Override public void afterCompletion(HttpServletRequest req,HttpServletResponse res,Object handler,Exception ex) {
+        AuthContext.clear();
+    }
+    @Override public void afterConcurrentHandlingStarted(HttpServletRequest req,HttpServletResponse res,Object handler) {
         AuthContext.clear();
     }
 
-    /** 取 {@code Authorization: Bearer xxx}，兼容自定义头 {@code X-Auth-Token}。 */
-    private static String extractToken(HttpServletRequest request) {
-        String auth = request.getHeader("Authorization");
-        if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7)) {
-            return auth.substring(7).trim();
-        }
-        String custom = request.getHeader("X-Auth-Token");
-        return custom == null ? null : custom.trim();
+    private static boolean limited(HttpServletResponse res,int retry) throws IOException {
+        res.setHeader(HttpHeaders.RETRY_AFTER,String.valueOf(retry));
+        return reject(res,HttpStatus.TOO_MANY_REQUESTS,"RATE_LIMITED","请求过于频繁，请稍后再试");
     }
-
-    private static boolean isPublic(String method, String path) {
-        for (String[] rule : PUBLIC) {
-            if (rule[0].equals(method) && MATCHER.match(rule[1], path)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isAdminOnly(String path) {
-        for (String pattern : ADMIN_ONLY) {
-            if (MATCHER.match(pattern, path)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** 401/403 也用统一响应形状，前端不必为鉴权失败单独写一套解析。 */
-    private static boolean reject(HttpServletResponse response, HttpStatus status, String message)
-            throws IOException {
-        response.setStatus(status.value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setCharacterEncoding("UTF-8");
-        response.getWriter().write("{\"success\":false,\"message\":\"" + message + "\"}");
+    private static boolean reject(HttpServletResponse res,HttpStatus status,String code,String message) throws IOException {
+        AuthContext.clear();
+        res.setStatus(status.value()); res.setCharacterEncoding("UTF-8");
+        res.setContentType(MediaType.APPLICATION_JSON_VALUE); res.setHeader(HttpHeaders.CACHE_CONTROL,"no-store");
+        res.getWriter().write(com.alibaba.fastjson2.JSON.toJSONString(
+                java.util.Map.of("success",false,"code",code,"message",message)));
         return false;
     }
 }

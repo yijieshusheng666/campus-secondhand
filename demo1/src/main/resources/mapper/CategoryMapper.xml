@@ -44,6 +44,8 @@
         SELECT COUNT(*) FROM categories WHERE name = #{name} AND id &lt;&gt; #{id}
     </select>
 
+    <select id="lockAllIds" resultType="long">SELECT id FROM categories ORDER BY id FOR UPDATE</select>
+    <select id="countWantedByCategory" resultType="int">SELECT COUNT(*) FROM wanted WHERE category=#{name}</select>
     <select id="countGoodsByCategory" resultType="int">
         SELECT COUNT(*) FROM goods WHERE category = #{name}
     </select>

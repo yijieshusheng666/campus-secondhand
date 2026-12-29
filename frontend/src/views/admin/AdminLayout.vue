@@ -7,9 +7,7 @@
  * 也方便答辩时精准跳到某一屏。技能库 UX 指南「Navigation Patterns」把
  * Deep linking 列为必做项。</p>
  *
- * <p>权限守卫只做「前端不渲染」这一层。这个项目没有服务端鉴权
- * （用户存在 localStorage），真正的权限必须在后端补；这里保证普通用户
- * 看不到入口而已，不要把它当成安全边界。</p>
+ * <p>全局路由守卫与此处的显示逻辑用于用户体验；权限安全边界始终是服务端校验。</p>
  */
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'

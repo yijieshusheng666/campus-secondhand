@@ -1,46 +1,65 @@
 import axios from 'axios'
+import { currentUser, clearSession, sessionGeneration } from './session.js'
+import { CSRF_HEADER, isUnsafeMethod, friendlyError } from './utils/httpPolicy.js'
 
-import { getToken, setUser } from './session'
-
-// 开发环境由 Vite 代理转发到 http://localhost:8080
-const request = axios.create({
-  baseURL: '/api',
-  timeout: 10000
-})
-
-/**
- * 慢接口的超时（毫秒）。走大模型的接口用默认的 10s 必超时：
- * 实测对话摘要、议价话术、图片识别、配了 LLM key 后的内容风控，常态都在 10s 以上，
- * 用户看到的是「操作失败」。本地快接口（/ai/search、/ai/price-suggest）不要用它——
- * 那些接口本来就该秒回，快速失败比让用户干等两分钟更合适。
- *
- * 用法：`api.post('/ai/summarize', body, { timeout: AI_TIMEOUT })`
- */
+const request = axios.create({ baseURL: '/api', timeout: 10000, withCredentials: true })
 export const AI_TIMEOUT = 120000
+export { friendlyError }
 
-// 每个请求带上登录令牌：服务端据此判定调用方身份，不再信任请求体里的 userId
-request.interceptors.request.use((config) => {
-  const authToken = getToken()
-  if (authToken) {
-    config.headers = config.headers || {}
-    config.headers.Authorization = `Bearer ${authToken}`
+function handleAuthFailure(status, data) {
+  if (status === 401) clearSession()
+  if (status === 403 && data?.code === 'PASSWORD_CHANGE_REQUIRED' && currentUser.value) {
+    currentUser.value = { ...currentUser.value, mustChangePassword: true }
   }
+}
+
+request.interceptors.request.use(config => {
+  config.sessionGeneration = sessionGeneration()
+  if (isUnsafeMethod(config.method)) config.headers.set(CSRF_HEADER, '1')
   return config
 })
-
-// 令牌过期/无效（401）时清掉本地登录态并回登录页，
-// 否则页面会一直停在「看似已登录、实际每个请求都失败」的状态。
 request.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      setUser(null)
-      if (!window.location.pathname.startsWith('/login')) {
-        window.location.replace('/login')
-      }
+  response => {
+    // A response from an earlier login/account is never rendered into the current view.
+    if (response.config.sessionGeneration !== sessionGeneration()) throw new axios.CanceledError('Session changed')
+    return response
+  },
+  error => {
+    const { response, config } = error
+    if ((config?.sessionGeneration ?? sessionGeneration()) !== sessionGeneration()) {
+      return Promise.reject(new axios.CanceledError('Session changed'))
     }
+    if (response) handleAuthFailure(response.status, response.data)
     return Promise.reject(error)
   }
 )
+
+// The browser streams a POST via fetch (Axios' XHR adapter buffers SSE).
+// Share the same cookie, CSRF and auth rules instead of inventing another transport.
+export async function streamResponse(path, body, { signal } = {}) {
+  const expected = sessionGeneration()
+  const response = await fetch('/api' + path, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', [CSRF_HEADER]: '1' },
+    body: JSON.stringify(body), signal
+  })
+  if (expected !== sessionGeneration()) {
+    await response.body?.cancel()
+    throw new DOMException('Session changed', 'AbortError')
+  }
+  if (!response.ok) {
+    let data
+    try { data = await response.json() } catch { /* Not a JSON error body. */ }
+    handleAuthFailure(response.status, data)
+    const error = new Error(friendlyError(response.status, data))
+    error.status = response.status
+    throw error
+  }
+  if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+    await response.body?.cancel()
+    throw new Error('未收到有效的流式响应')
+  }
+  return response.body
+}
 
 export default request

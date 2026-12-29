@@ -53,18 +53,17 @@ public class WantedMatchService {
      * 用户自己就能核对，不用信我们一句话。
      */
     public MatchResult matchGoods(Wanted wanted, int limit) {
-        int cap = limit <= 0 ? MATCH_LIMIT : limit;
+        int cap = limit <= 0 ? MATCH_LIMIT : Math.min(limit, 30);
         // 检索词只用"标题 + 补充说明"，**不要把分类拼进去**：
         // 分类名出现在同类目每件商品的文案里，拼进去会让整个类目互相"相似"
         //（实测「想找一副能降噪的耳机 电子产品」把 Apple Watch、小米 14 都拉进结果，
         //  它们的真实相关度是 0）。分类只用于过滤和理由说明。
         String query = join(wanted.getTitle(), wanted.getDescription());
 
-        // 参与比对的商品池 = 站上全部商品（含已售；已售的价格/标题同样是"像不像"的依据），
-        // 结果里再按"在售 + 分类 + 预算"过滤掉不能买的。
-        List<Goods> all = goodsMapper.findAll();
-        int scanned = all.size();
-
+        // Bounded SQL candidate generation, no full-table materialization.
+        String category = notBlank(wanted.getCategory()) && !"不限".equals(wanted.getCategory())
+                ? wanted.getCategory() : null;
+        Map<Long, Goods> rows = AiGoodsCandidates.candidates(goodsMapper, category, query, 160);
         // 求购是"发现"场景：不设绝对相似度阈值，而是取相对分靠前的候选。
         // 需求写得越具体、查询越长，词袋模式的余弦被稀释得越厉害：
         // 实测「求一副降噪耳机，预算两千以内」中 AirPods Pro 2 只有 0.1361，
@@ -90,7 +89,9 @@ public class WantedMatchService {
         }
 
         // 关键词扫描兜底：覆盖 AI 索引之外的商品（索引只含在售，且 AI 服务可能没启动）
-        Map<Long, Integer> keywordScores = keywordScores(query);
+        rows.putAll(AiGoodsCandidates.batch(goodsMapper, semanticScores.keySet()));
+        Map<Long, Integer> keywordScores = keywordScores(query, rows.values());
+        int scanned = rows.size();
 
         // 合并候选并按分数排序：语义分与关键词命中数归一到同一量纲比较
         Map<Long, Double> merged = new LinkedHashMap<>();
@@ -114,7 +115,7 @@ public class WantedMatchService {
             if (!qualifies(semantic, keyword, best, floor)) {
                 continue;
             }
-            Goods goods = goodsMapper.findById(id);
+            Goods goods = rows.get(id);
             if (goods == null || !passes(wanted, goods)) {
                 continue;
             }
@@ -132,10 +133,10 @@ public class WantedMatchService {
      * - 完全没有语义结果（AI 服务没启动）时，纯靠关键词命中 ≥ 3 处兜底。
      */
     private boolean qualifies(double semantic, int keyword, double best, double floor) {
-        if (semantic >= best * STRONG_FLOOR) {
+        if (semantic > 0 && best > 0 && semantic >= best * STRONG_FLOOR) {
             return true;
         }
-        if (semantic >= floor && keyword >= 1) {
+        if (semantic > 0 && floor > 0 && semantic >= floor && keyword >= 1) {
             return true;
         }
         return semantic == 0 && keyword >= KEYWORD_ONLY_MIN;
@@ -183,7 +184,7 @@ public class WantedMatchService {
             return goods;
         }
 
-        /** 参与比对的商品总数（站上全部商品） */
+        /** 实际参与比对的有限候选商品数 */
         public int getScanned() {
             return scanned;
         }
@@ -246,7 +247,7 @@ public class WantedMatchService {
 
     private boolean passes(Wanted wanted, Goods goods) {
         // 只有在售商品可被推荐；待审核、已下架、未通过、已售都不展示
-        if (!Goods.STATUS_ON_SALE.equals(goods.getStatus())) {
+        if (!Goods.STATUS_ON_SALE.equals(goods.getStatus()) || java.util.Objects.equals(wanted.getUserId(), goods.getUserId())) {
             return false;
         }
         if (notBlank(wanted.getCategory()) && !"不限".equals(wanted.getCategory())
@@ -264,15 +265,16 @@ public class WantedMatchService {
      * 关键词扫描：对**站上全部商品**（含已售）做 2 字滑窗命中计数。
      * 与语义召回互补 —— 语义只覆盖 AI 索引里的在售商品，这一层保证不漏。
      */
-    private Map<Long, Integer> keywordScores(String query) {
+    private Map<Long, Integer> keywordScores(String query, java.util.Collection<Goods> candidates) {
         List<String> grams = KeywordUtil.grams(query, GRAM_LIMIT);
         Map<Long, Integer> scores = new LinkedHashMap<>();
         if (grams.isEmpty()) {
             return scores;
         }
-        for (Goods goods : goodsMapper.findAll()) {
+        for (Goods goods : candidates) {
+            if (!AiGoodsCandidates.listed(goods)) continue;
             String text = join(goods.getTitle(), goods.getCategory(), goods.getDescription(),
-                    goods.getCourseCode());
+                    goods.getCourseCode()).toLowerCase(java.util.Locale.ROOT);
             int score = 0;
             for (String gram : grams) {
                 if (text.contains(gram)) {

@@ -6,24 +6,38 @@
         id, order_id, goods_id, reviewer_id, reviewee_id, role, score, content, created_at
     </sql>
 
-    <select id="findByRevieweeId" resultType="com.example.demo.entity.Review">
-        SELECT <include refid="cols"/> FROM reviews
-        WHERE reviewee_id = #{userId}
-        ORDER BY created_at DESC, id DESC
-    </select>
 
-    <select id="findByReviewerId" resultType="com.example.demo.entity.Review">
-        SELECT <include refid="cols"/> FROM reviews
-        WHERE reviewer_id = #{userId}
-        ORDER BY created_at DESC, id DESC
-    </select>
 
-    <select id="findByGoodsId" resultType="com.example.demo.entity.Review">
-        SELECT <include refid="cols"/> FROM reviews
-        WHERE goods_id = #{goodsId}
-        ORDER BY created_at DESC, id DESC
-    </select>
 
+    <select id="findReceivedPage" resultType="com.example.demo.entity.Review">
+      SELECT <include refid="cols"/> FROM reviews WHERE reviewee_id=#{userId}
+      ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="findSentPage" resultType="com.example.demo.entity.Review">
+      SELECT <include refid="cols"/> FROM reviews WHERE reviewer_id=#{userId}
+      ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="findGoodsPage" resultType="com.example.demo.entity.Review">
+      SELECT <include refid="cols"/> FROM reviews WHERE goods_id=#{goodsId}
+      ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="goodsSummary" resultType="map">
+      SELECT COUNT(*) AS review_count,COALESCE(AVG(score),0) AS avg_score,
+             COALESCE(SUM(CASE WHEN role='buyer' THEN 1 ELSE 0 END),0) AS buyer_count,
+             COALESCE(SUM(CASE WHEN role='seller' THEN 1 ELSE 0 END),0) AS seller_count
+      FROM reviews WHERE goods_id=#{goodsId}
+    </select>
+    <!-- One equally weighted contribution per independently verified counterparty, completed transactions only. -->
+    <select id="trustedSummary" resultType="map">
+      SELECT COUNT(*) AS peer_count,COALESCE(AVG(peer_avg),3) AS peer_avg FROM (
+        SELECT r.reviewer_id,AVG(r.score) AS peer_avg FROM reviews r
+        JOIN users u ON u.id=r.reviewer_id AND u.verified=1 AND u.verification_status='APPROVED'
+        JOIN orders o ON o.id=r.order_id AND o.status='已完成'
+        WHERE r.reviewee_id=#{userId} AND o.buyer_id != o.seller_id
+         AND ((r.reviewer_id=o.buyer_id AND r.reviewee_id=o.seller_id) OR (r.reviewer_id=o.seller_id AND r.reviewee_id=o.buyer_id))
+        GROUP BY r.reviewer_id
+      ) verified_peers
+    </select>
     <select id="countByRevieweeId" resultType="int">
         SELECT COUNT(*) FROM reviews WHERE reviewee_id = #{userId}
     </select>
