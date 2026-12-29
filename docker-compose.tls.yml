@@ -17,7 +17,8 @@ services:
       context: .
       dockerfile: deploy/frontend.Dockerfile
     ports:
-      - "443:8443"
+      # Default public HTTPS 443; tests may use a dedicated loopback port.
+      - "${TLS_HOST_BIND:-0.0.0.0}:${TLS_HOST_PORT:-443}:8443"
     volumes:
       - ./deploy/nginx/docker-tls.conf:/etc/nginx/conf.d/site.conf:ro
       - ${TLS_CERT_DIR:-./certs}/fullchain.pem:/etc/nginx/tls/fullchain.pem:ro

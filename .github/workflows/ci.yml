@@ -156,6 +156,8 @@ jobs:
         run: |
           docker compose config -q
           PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml config -q
+          # Validate the production default is port 443 independently of the runner port.
+          PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml config --format json | python3 -c 'import json,sys; p=json.load(sys.stdin)["services"]["gateway"]["ports"]; assert len(p)==1 and str(p[0]["published"])=="443" and p[0]["target"]==8443,p'
       - name: Build and launch fresh disposable stack with health checks
         run: docker compose up --build --wait --wait-timeout 300
       - name: Check public entrypoint, header and no public backend/AI/DB port
@@ -201,6 +203,10 @@ jobs:
           python scripts/smoke_stack.py --disposable --base-url http://127.0.0.1:8091
           python scripts/mixed_load_test.py --disposable --base-url http://127.0.0.1:8091 --readers 16 --reads 3
       - name: Smoke TLS reverse proxy with ephemeral CI certificate
+        env:
+          TLS_HOST_BIND: 127.0.0.1
+          TLS_HOST_PORT: "18443"
+          PUBLIC_ORIGIN: https://localhost:18443
         run: |
           # The real smoke wrote an image. Confirm its upload volume survives
           # the backend container recreation when switching to prod profile.
@@ -212,23 +218,26 @@ jobs:
           # Restrict test certificate material to its owner and container nginx group.
           sudo chgrp 101 certs/privkey.pem certs/fullchain.pem
           chmod 640 certs/privkey.pem certs/fullchain.pem
-          PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml up --build --wait --wait-timeout 300
-          curl -fsS --cacert certs/fullchain.pem https://localhost/healthz
-          curl -fsS --cacert certs/fullchain.pem -D - https://localhost/ -o /dev/null | grep -i 'strict-transport-security:'
-          after="$(PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml exec -T backend sha256sum "$uploaded")"
+          docker compose -f docker-compose.yml -f docker-compose.tls.yml up --build --wait --wait-timeout 300
+          curl -4 -fsS --cacert certs/fullchain.pem https://localhost:18443/healthz
+          curl -4 -fsS --cacert certs/fullchain.pem -D - https://localhost:18443/ -o /dev/null | grep -i 'strict-transport-security:'
+          after="$(docker compose -f docker-compose.yml -f docker-compose.tls.yml exec -T backend sha256sum "$uploaded")"
           test "$before" = "$after"
           # Real TLS authentication through production guard, secure cookie,
           # exact Origin and the reused persistent disposable DB.
-          curl -fsS --cacert certs/fullchain.pem -D /tmp/campus-ci-headers -c /tmp/campus-ci-cookies -o /tmp/campus-ci-login.json             -H 'Origin: https://localhost' -H 'X-CSRF-Guard: 1'             --data-urlencode "stuid=$BOOTSTRAP_ADMIN_STUID" --data-urlencode "password=$BOOTSTRAP_ADMIN_PASSWORD"             https://localhost/api/login
+          curl -4 -fsS --cacert certs/fullchain.pem -D /tmp/campus-ci-headers -c /tmp/campus-ci-cookies -o /tmp/campus-ci-login.json \
+            -H 'Origin: https://localhost:18443' -H 'X-CSRF-Guard: 1' \
+            --data-urlencode "stuid=$BOOTSTRAP_ADMIN_STUID" --data-urlencode "password=$BOOTSTRAP_ADMIN_PASSWORD" \
+            https://localhost:18443/api/login
           python3 -c 'import json,pathlib; b=json.loads(pathlib.Path("/tmp/campus-ci-login.json").read_text()); assert b.get("success") and "token" not in b; h=pathlib.Path("/tmp/campus-ci-headers").read_text().lower(); assert "set-cookie:" in h and "secure" in h and "httponly" in h and "samesite=strict" in h'
-          curl -fsS --cacert certs/fullchain.pem -b /tmp/campus-ci-cookies https://localhost/api/auth/me | python3 -c 'import json,sys; assert json.load(sys.stdin)["success"]'
+          curl -4 -fsS --cacert certs/fullchain.pem -b /tmp/campus-ci-cookies https://localhost:18443/api/auth/me | python3 -c 'import json,sys; assert json.load(sys.stdin)["success"]'
           rm -f /tmp/campus-ci-{headers,cookies,login.json}
-          gateway="$(PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml ps -q gateway)"
+          gateway="$(docker compose -f docker-compose.yml -f docker-compose.tls.yml ps -q gateway)"
           bindings="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$gateway")"
-          python3 -c 'import json,sys; b={v["HostPort"] for values in (json.loads(sys.argv[1]) or {}).values() if values for v in values}; assert b=={"443"},b' "$bindings"
+          python3 -c 'import json,sys; b={(v["HostIp"],v["HostPort"]) for values in (json.loads(sys.argv[1]) or {}).values() if values for v in values}; assert b=={("127.0.0.1","18443")},b' "$bindings"
       - name: Logs on failure
         if: failure()
-        run: docker compose logs --no-color --tail=100
+        run: PUBLIC_ORIGIN=https://localhost:18443 TLS_HOST_BIND=127.0.0.1 TLS_HOST_PORT=18443 docker compose -f docker-compose.yml -f docker-compose.tls.yml logs --no-color --tail=100
       - name: Tear down disposable CI resources
         if: always()
-        run: PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml down --volumes --remove-orphans
+        run: PUBLIC_ORIGIN=https://localhost:18443 TLS_HOST_BIND=127.0.0.1 TLS_HOST_PORT=18443 docker compose -f docker-compose.yml -f docker-compose.tls.yml down --volumes --remove-orphans

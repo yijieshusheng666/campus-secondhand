@@ -4,7 +4,7 @@
 
 状态：**T** = 代码整改并有相应自动/隔离环境测试证据；**V** = 整改实现，仍须容器、正式环境或性能验收；**M** = 已采取缓解/落实模拟边界，完整生产能力须外部依赖或后续运营配置。组合状态保留两方面；未接真实支付、教务、云模型或正式服务器不标为已验证。
 
-本次最终合并版本：Maven clean verify 68/68（零失败、零跳过，含真实 HTTP/MySQL 认证、交易、故障注入、历史迁移正负例）；Python AI 116/116；前端 Node 21/21、ESLint、Vite 生产构建。全部在隔离副本实测，不连接用户业务 DB。真实 Java JAR + Uvicorn FastAPI + MySQL 8.0.32 (Flyway V1–V7) + Vite 生产 dist 同源代理 + Chromium 全链路通过：静态入口、Cookie、管理员 AI 运营、图片 ACL、商品审核、索引重建和检索、SSE 序列、模拟订单全过程、重复评价拒绝、注销和真实浏览器路由授权。集成时发现并修复 Java 明文 HTTP/2 升级使 Uvicorn 拒绝 POST 的兼容问题（强制 HTTP/1.1），修复后全量回归仍通过。前一轮V6真实故障和读压测：Readiness/Prometheus 实际 HTTP 200；隔离 MySQL 实际关停时 readiness/商品接口 HTTP 503，业务错误为通用安全消息；恢复 MySQL 后 readiness/商品接口均恢复 HTTP 200；真实暂停 AI 进程时 AI health 明确 unavailable、SQL 商品接口200、SSE安全错误，复启同持久目录后 ready=true、index.compatible=true。真实历史库 fixture 合法迁移 V1→V7，并保留模拟历史快照；同商品双有效订单预检拒绝、禁止 V3 写入。120件批插+2件在售 fixture、100并发客户端×3请求×9个读接口，共2700/2700成功，P95 113.24～210.33ms，仅本地。后续V7实测身份密文、审阅/撤回与明确留存策略；真实Web/API管理员先审阅后审批、浏览器本人撤回、API撤回保留历史均通过。实际V6→V7在专用历史库升级成功。V7混合读写60读客户端+4独立买家，421/421符合预期（418 HTTP 200、3预期争用409），唯一商品预订获胜、4工作流均验证最终状态，P95 182.98ms。Docker/TLS与正式服务器、远程模型/真实支付与教务尚需各自环境验证。
+本次最终合并版本：Maven clean verify 68/68（零失败、零跳过，含真实 HTTP/MySQL 认证、交易、故障注入、历史迁移正负例）；Python AI 116/116；前端 Node 21/21、ESLint、Vite 生产构建。全部在隔离副本实测，不连接用户业务 DB。真实 Java JAR + Uvicorn FastAPI + MySQL 8.0.32 (Flyway V1–V7) + Vite 生产 dist 同源代理 + Chromium 全链路通过：静态入口、Cookie、管理员 AI 运营、图片 ACL、商品审核、索引重建和检索、SSE 序列、模拟订单全过程、重复评价拒绝、注销和真实浏览器路由授权。集成时发现并修复 Java 明文 HTTP/2 升级使 Uvicorn 拒绝 POST 的兼容问题（强制 HTTP/1.1），修复后全量回归仍通过。前一轮V6真实故障和读压测：Readiness/Prometheus 实际 HTTP 200；隔离 MySQL 实际关停时 readiness/商品接口 HTTP 503，业务错误为通用安全消息；恢复 MySQL 后 readiness/商品接口均恢复 HTTP 200；真实暂停 AI 进程时 AI health 明确 unavailable、SQL 商品接口200、SSE安全错误，复启同持久目录后 ready=true、index.compatible=true。真实历史库 fixture 合法迁移 V1→V7，并保留模拟历史快照；同商品双有效订单预检拒绝、禁止 V3 写入。120件批插+2件在售 fixture、100并发客户端×3请求×9个读接口，共2700/2700成功，P95 113.24～210.33ms，仅本地。后续V7实测身份密文、审阅/撤回与明确留存策略；真实Web/API管理员先审阅后审批、浏览器本人撤回、API撤回保留历史均通过。实际V6→V7在专用历史库升级成功。V7混合读写60读客户端+4独立买家，421/421符合预期（418 HTTP 200、3预期争用409），唯一商品预订获胜、4工作流均验证最终状态，P95 182.98ms。远程CI 52455614027 中后端/AI/前端测试成功；Compose真实镜像启动、端口隔离、HTTP全链路和109/109混合预期结果通过，TLS首轮仅因runner宿主443被占用失败，现使用独立回环TLS端口并静态验证正式默认443。正式服务器、远程模型/真实支付与教务尚需各自环境验证。
 
 | 编号 | 原审计问题 | 状态 | 具体整改、证据与限制 |
 |---|---|---|---|
@@ -76,8 +76,8 @@
 | P2-49 | 前端 SSE 错误处理不完善 | T | 终结态验证、截断/错误明确处理、错误态可重试，Node SSE+mock浏览器测试。 |
 | P2-50 | Docker 前端使用 Vite 开发服务器 | T/V | Docker多阶段npm ci/build→Nginx静态文件，不启动Vite；本地构建与上一轮CI实际容器健康及静态入口通过，正式环境仍待验。 |
 | P2-51 | Vite 代理目标写死 127.0.0.1 | T/V | VITE_BACKEND_URL可覆盖本地目标，生产通过服务名backend反代；上一轮CI实际容器Web→API通过，正式环境待验。 |
-| P2-52 | 后端上传目录未持久化 | V | 独立公共uploads和private-evidence持久卷，统一宿主机目录；CI检查实际卷挂载及切换prod容器重建后图片哈希，部署备份恢复仍需验证。 |
-| P2-53 | Docker 暴露多个服务端口 | V | 默认只发布127.0.0.1:8091；TLS overlay公开443；AI/DB/backend/metrics从不映射。Compose结构检查，真实运行CI smoke。 |
+| P2-52 | 后端上传目录未持久化 | V | 独立公共uploads和private-evidence持久卷，统一宿主机目录；CI实际卷挂载检查通过，配置切换prod容器重建后图片哈希检查，部署备份恢复仍需验证。 |
+| P2-53 | Docker 暴露多个服务端口 | T/V | 默认只发布127.0.0.1:8091；TLS overlay正式默认公开443，可配置专用回环端口；CI实际 docker inspect 证实 AI/DB/backend/metrics无宿主映射、Web仅回环，正式环境须保持此边界。 |
 | P2-54 | Nginx 示例配置没有 TLS | V | 独立证书/mount配置、TLS1.2/1.3、HSTS、HTTPS prod；真实域名/证书验收需管理员环境；CI自签测试及真实Secure Cookie登录检查已配置。 |
 | P2-55 | Nginx 安全响应头不完善 | T/V | Nginx CSP/HSTS/DENY/nosniff、Referrer/Permissions Policy、上传禁缓存、转发头清理及访问日志不记查询参数/凭据；此前CI实际静态nosniff通过，同批完整TLS仍须验。 |
 | P2-56 | 数据库依赖宿主机 | T/V | Compose MySQL8服务非root账户、独立内网与卷；实际MySQL8.0.32迁移通过，上一轮CI容器启动、依赖健康及API通过，生产备份恢复仍需部署验证。 |
@@ -93,7 +93,7 @@
 | P2-66 | 用户敏感数据缺少明确的生命周期策略 | T/M | 订单/实名当前资料及审阅证据按版本持久密文，身份本人撤回清当前资料而保留历史审核决定。终态订单收件资料、未核验/禁用身份资料、历史证据及访问日志留存均支持0..36500天（0默认不删）；未知结算时间/待决纠纷不贸然清理。真实MySQL测试默认保留、明确30/180天脱敏与恢复登录；真实期限、备份、法律保全和密钥轮换须正式运营配置。 |
 | P3-01 | 前端缺少完整自动化测试体系 | T/M | 21 Node自动用例+lint+build、mock浏览器审阅/撤回/跨页隐私与390px响应式；实际Java/MySQL/Vue/Chromium登录、订单、403、身份审核/撤回关键全链路；非全面浏览器矩阵，正式环境仍需覆盖。 |
 | P3-02 | 后端 Docker 构建跳过测试 | T/V | Docker Maven clean verify无skipTests；本地68项全量回归，上一轮CI实际镜像构建通过；真实DB专项由CI独立任务执行。 |
-| P3-03 | 缺少完整 CI/CD 流程 | V | GitHub Actions真实隔离MySQL、Python与Node回归、构建产物、容器HTTP/TLS smoke；不自动部署服务器，远程CI结果需推送后确认。 |
+| P3-03 | 缺少完整 CI/CD 流程 | T/V | GitHub Actions真实隔离MySQL、Python与Node回归、构建产物、真实容器HTTP/混合写回归已通过；TLS独立回环避免runner端口冲突，生产服务器不自动部署。 |
 | P3-04 | 缺少接口级权限测试 | T | Auth MockMvc+真实HTTP/MySQL认证、重置、身份逐人审阅审计、无审阅审批拒绝、撤回、私密字段、消息、商品/纠纷授权等测试。 |
 | P3-05 | 缺少并发交易测试 | T | 真实MySQL两买家同商品、重复评价和并发裁决；V7独立4买家混合负载、共同竞争商品仅1胜3个预期409，全部终态验证；非生产压力推断。 |
 | P3-06 | 缺少故障注入测试 | T/M | AI断流/文件写入故障注入、Java超时与错误脱敏、实际临时MySQL关停（503）及恢复（200）；真实AI进程停止时SQL列表正常、SSE安全失败，重启索引兼容。生产长时间故障、远程模型和HA仍需环境验证。 |
