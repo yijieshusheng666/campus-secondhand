@@ -322,7 +322,7 @@ async function openFromQuery() {
         </div>
         <div class="detail-seller">
           卖家：{{ sellerName || '—' }}
-          <el-tag v-if="sellerInfo?.verified" size="small" type="success" class="seller-tag">已实名</el-tag>
+          <el-tag v-if="sellerInfo?.verified" size="small" type="success" class="seller-tag">人工身份核验通过</el-tag>
           <el-tag size="small" type="info" class="seller-tag">
             信用 {{ sellerInfo?.creditScore ?? 60 }} 分 · {{ sellerInfo?.creditLevel || '新用户' }}
           </el-tag>

@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref, onMounted } from 'vue'
+import { reactive, ref, computed, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
@@ -14,7 +14,8 @@ import { GOODS_STATUS_TAG } from '../constants/goods'
 import { categories as categoryList, loadCategories } from '../categories'
 import { AVATARS, avatarUrl } from '../avatars'
 import { formatTime } from '../utils/format'
-import { currentUser as user, patchUser, logoutSession } from '../session'
+import { currentUser as user, patchUser, logoutSession, reloadUser } from '../session'
+import { verificationState, verificationLabel, canWithdrawVerification } from '../utils/verificationPolicy'
 
 const router = useRouter()
 
@@ -47,26 +48,75 @@ const addresses = useAddressBook()
 const selectedAddrId = ref(null)
 const addrForm = ref({ receiver: '', phone: '', address: '' })
 
-// B1 学号实名认证
+// Campus identity is manually reviewed against authoritative school records.
+// Only the current applicant can access/withdraw their current identity application.
 const verified = ref(false)
-const verificationStatus = ref('UNVERIFIED')
-const verifyStatusLabel = () => ({PENDING:'待人工核验', APPROVED:'人工核验通过', REJECTED:'核验未通过'})[verificationStatus.value] || '未实名'
+const verificationStatus = ref('UNKNOWN')
+const verifyStatusLabel = computed(() => verificationLabel({ verificationStatus: verificationStatus.value }))
 const realNameMasked = ref('')
 const verifyVisible = ref(false)
 const verifyForm = ref({ realName: '' })
 const verifying = ref(false)
+const withdrawing = ref(false)
+const verifyReady = computed(() => verificationStatus.value !== 'UNKNOWN')
+const canWithdraw = computed(() => canWithdrawVerification(verificationStatus.value))
+let verifySequence = 0
 
-async function loadVerifyStatus() {
+function applyVerification(data) {
+  const state = verificationState(data)
+  verificationStatus.value = state
+  verified.value = state === 'APPROVED' && data.verified === true
+  realNameMasked.value = verified.value ? data.realNameMasked || '' : ''
+}
+
+async function loadVerifyStatus({ silent = true } = {}) {
   if (!user.value) return
+  const run = ++verifySequence
   try {
-    // silent：拿不到认证状态不影响页面其他部分，不该为此弹错误提示
-    const { data } = await api.get(`/users/${user.value.id}`, { silent: true })
-    verified.value = !!data.verified
-    verificationStatus.value = data.verificationStatus || (data.verified ? 'APPROVED' : 'UNVERIFIED')
-    realNameMasked.value = data.realNameMasked || ''
-  } catch (e) {
-    // 拿不到认证状态不影响页面其他部分
+    const { data } = await api.get('/users/' + user.value.id, { silent })
+    if (run === verifySequence) applyVerification(data)
+  } catch {
+    if (run === verifySequence) {
+      verified.value = false
+      verificationStatus.value = 'UNKNOWN'
+      realNameMasked.value = ''
+    }
   }
+}
+
+watch(verifyVisible, visible => {
+  // Discard a private-name draft as soon as the dialog closes.
+  if (!visible) verifyForm.value.realName = ''
+}, { flush: 'sync' })
+watch(() => user.value?.verificationStatus, (next, old) => {
+  if (next && next !== old && !verifying.value && !withdrawing.value) void loadVerifyStatus()
+})
+
+async function withdrawVerification() {
+  if (!user.value || !canWithdraw.value || withdrawing.value || verifying.value) return
+  try {
+    await ElMessageBox.confirm(
+      '撤回后取消当前身份认证标识，清除当前实名姓名和核验证据编号；历史审核结果与历史证据按运营留存政策保存并到期清理。登录学号、账号与交易记录不删除。确定撤回吗？',
+      '撤回身份核验', { type: 'warning', confirmButtonText: '确认撤回', cancelButtonText: '保留认证' }
+    )
+  } catch { return }
+  withdrawing.value = true
+  ++verifySequence
+  try {
+    const { data } = await api.post('/user/verification/withdraw')
+    if (data.success && data.verified === false && data.verificationStatus === 'NONE') {
+      applyVerification(data)
+      verifyVisible.value = false
+      ElMessage.success('当前身份核验已撤回')
+      void reloadUser()
+    } else {
+      ElMessage.warning('未确认撤回结果，正在刷新真实核验状态')
+      await loadVerifyStatus({ silent: false })
+    }
+  } catch {
+    // The API reported an error; a refresh prevents a stale approved badge.
+    await loadVerifyStatus()
+  } finally { withdrawing.value = false }
 }
 
 // B3 信用分与收到的评价
@@ -103,35 +153,40 @@ function onSaleReviewed() {
 }
 
 function openVerifyDialog() {
+  if (withdrawing.value || verifying.value || !verifyReady.value) return
   if (verified.value) {
-    ElMessage.success(`该账号已实名认证：${realNameMasked.value}`)
+    ElMessage.info('当前校园身份已由管理员依据校方记录人工核验。')
     return
   }
+  if (verificationStatus.value === 'PENDING') return
   verifyForm.value.realName = ''
   verifyVisible.value = true
 }
 
 async function submitVerify() {
+  if (verifying.value || withdrawing.value || !user.value) return
   const realName = verifyForm.value.realName.trim()
   if (!realName) {
     ElMessage.warning('请填写真实姓名')
     return
   }
   verifying.value = true
+  ++verifySequence
   try {
-    const { data } = await api.post('/user/verify', { id: user.value.id, realName })
-    if (data.success) {
-      verified.value = !!data.verified
-      verificationStatus.value = data.verificationStatus || (data.verified ? 'APPROVED' : 'PENDING')
-      realNameMasked.value = data.realNameMasked || ''
+    const { data } = await api.post('/user/verify', { realName })
+    if (data.success && data.verificationStatus === 'PENDING' && data.verified === false) {
+      applyVerification(data)
       verifyVisible.value = false
-      ElMessage.success(data.message || '身份核验申请已提交，等待人工审核')
+      ElMessage.success('身份核验申请已提交，等待人工审核')
+      void reloadUser()
     } else {
-      ElMessage.error(data.message || '认证失败')
+      ElMessage.warning('未确认核验申请结果，正在刷新状态')
+      await loadVerifyStatus({ silent: false })
     }
-  } catch (e) {
-    // useApiRequest 已统一提示（或当前是 request.* 直调，由后端 message 自动展示）
+  } catch {
+    // useApiRequest displays safe errors. Never assume approval on failure.
   } finally {
+    verifyForm.value.realName = ''
     verifying.value = false
   }
 }
@@ -479,22 +534,25 @@ onMounted(() => {
           </el-avatar>
           <h3>
             {{ user.username }}
-            <el-tag v-if="verified" size="small" type="success" class="verify-tag">✅ 已实名</el-tag>
-            <el-tag v-else size="small" type="warning" class="verify-tag">{{ verifyStatusLabel() }}</el-tag>
+            <el-tag v-if="verified" size="small" type="success" class="verify-tag">人工核验通过</el-tag>
+            <el-tag v-else size="small" type="warning" class="verify-tag">{{ verifyStatusLabel }}</el-tag>
           </h3>
           <p class="stuid">学号：{{ user.stuid }}</p>
-          <p v-if="verified" class="stuid">实名：{{ realNameMasked }}（管理员依据校方材料人工核验）</p>
+          <p v-if="verified" class="stuid">校园身份：{{ realNameMasked || "已核验" }}（管理员人工审阅校方记录，非教务系统自动认证）</p>
         </div>
         <div class="menu-row">
-          <el-button type="primary" plain :disabled="verificationStatus === 'PENDING'" @click="openVerifyDialog">
+          <el-button type="primary" plain :disabled="verificationStatus === 'PENDING' || !verifyReady || verifying || withdrawing" @click="openVerifyDialog">
             {{ verified ? '查看身份核验' : verificationStatus === 'PENDING' ? '核验申请处理中' : '申请身份核验' }}
           </el-button>
+          <el-button v-if="canWithdraw" type="danger" plain :loading="withdrawing" :disabled="verifying" @click="withdrawVerification">撤回身份核验</el-button>
+          <el-button v-if="!verifyReady" text @click="loadVerifyStatus()">刷新核验状态</el-button>
           <el-button @click="openNameDialog">修改昵称</el-button>
           <el-button @click="openAvatarDialog">更换头像</el-button>
           <el-button @click="openAddrDialog">收货地址管理</el-button>
           <el-button @click="router.push('/change-password')">修改密码</el-button>
           <el-button type="danger" plain @click="onLogout">退出登录</el-button>
         </div>
+        <p class="verify-note">真实姓名仅用于人工身份审核；可撤回当前核验，历史审核资料按留存政策处理。请不要上传证件照片或无关隐私资料。</p>
       </el-card>
 
       <!-- 首屏空窗：骨架块高度贴近真实卡片，数据到位后原地替换 -->
@@ -665,7 +723,7 @@ onMounted(() => {
   </el-dialog>
 
   <!-- B1 学号实名认证 -->
-  <el-dialog v-model="verifyVisible" title="校园身份人工核验" width="420px">
+  <el-dialog v-model="verifyVisible" title="校园身份人工核验" width="420px" destroy-on-close>
     <div class="verify-body">
       <p class="verify-tip">提交申请后由管理员核对学校权威材料，通过后才会显示实名标识。</p>
       <div class="verify-row">
@@ -674,13 +732,13 @@ onMounted(() => {
       </div>
       <div class="verify-row">
         <span class="verify-label">真实姓名</span>
-        <el-input v-model="verifyForm.realName" placeholder="请输入 2-10 位中文真实姓名" />
+        <el-input v-model="verifyForm.realName" placeholder="请输入 2-10 位中文真实姓名" maxlength="10" autocomplete="off" />
       </div>
-      <p class="verify-note">说明：当前为人工核验流程，不代表已自动对接学校教务系统。</p>
+      <p class="verify-note">仅提交姓名与已注册学号供人工核对。当前未自动对接校方认证系统；审核资料按留存政策处理，你可撤回当前核验。</p>
     </div>
     <template #footer>
       <el-button @click="verifyVisible = false">取消</el-button>
-      <el-button type="primary" :loading="verifying" @click="submitVerify">提交认证</el-button>
+      <el-button type="primary" :loading="verifying" @click="submitVerify">提交核验申请</el-button>
     </template>
   </el-dialog>
 
@@ -731,7 +789,7 @@ onMounted(() => {
 .verify-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .verify-label { width: 64px; color: #888; flex-shrink: 0; }
 .verify-value { color: var(--ink-color); font-weight: 600; }
-.verify-note { color: #bbb; font-size: 12px; line-height: 1.6; margin: 4px 0 0; }
+.verify-note { color: #777; font-size: 12px; line-height: 1.6; margin: 4px 0 0; }
 
 /* B3 信用分 */
 .credit-row { display: flex; align-items: center; gap: 20px; padding: 6px 0 14px; }
@@ -790,7 +848,8 @@ onMounted(() => {
 .user-info { text-align: center; cursor: default; }
 .user-avatar { background: #ffd21e; color: #23201a; font-size: 28px; font-weight: 600; margin-bottom: 8px; }
 .stuid { color: #999; font-size: 13px; margin-top: 4px; }
-.menu-row { display: flex; justify-content: center; margin-top: 16px; }
+.menu-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+.menu-row .el-button + .el-button { margin-left: 0; }
 .section-card { margin-bottom: 16px; }
 .section-header {
   display: flex;

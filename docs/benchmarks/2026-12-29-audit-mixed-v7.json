@@ -1,0 +1,149 @@
+{
+  "checked_at_utc": "2026-12-29T05:18:26.865214+00:00",
+  "target": "http://127.0.0.1:35173",
+  "readers": 60,
+  "reads_per_reader": 6,
+  "independent_writers": 4,
+  "fixture_goods": 17,
+  "requests": 421,
+  "expected_outcomes": 421,
+  "contention_winners": 1,
+  "contention_conflicts": 3,
+  "complete_workflows": 4,
+  "wall_seconds": 1.233,
+  "p95_ms": 182.98,
+  "groups": {
+    "read:/api/auth/me": {
+      "requests": 60,
+      "expected_outcomes": 60,
+      "status_counts": {
+        "200": 60
+      },
+      "avg_ms": 151.91,
+      "p95_ms": 178.14,
+      "max_ms": 185.65
+    },
+    "read:/api/categories": {
+      "requests": 60,
+      "expected_outcomes": 60,
+      "status_counts": {
+        "200": 60
+      },
+      "avg_ms": 149.76,
+      "p95_ms": 174.17,
+      "max_ms": 183.71
+    },
+    "read:/api/goods": {
+      "requests": 120,
+      "expected_outcomes": 120,
+      "status_counts": {
+        "200": 120
+      },
+      "avg_ms": 156.97,
+      "p95_ms": 190.23,
+      "max_ms": 195.85
+    },
+    "read:/api/messages/conversations": {
+      "requests": 60,
+      "expected_outcomes": 60,
+      "status_counts": {
+        "200": 60
+      },
+      "avg_ms": 155.55,
+      "p95_ms": 188.26,
+      "max_ms": 201.75
+    },
+    "read:/api/orders": {
+      "requests": 60,
+      "expected_outcomes": 60,
+      "status_counts": {
+        "200": 60
+      },
+      "avg_ms": 152.58,
+      "p95_ms": 181.29,
+      "max_ms": 195.58
+    },
+    "write:cancel": {
+      "requests": 8,
+      "expected_outcomes": 8,
+      "status_counts": {
+        "200": 8
+      },
+      "avg_ms": 28.11,
+      "p95_ms": 79.63,
+      "max_ms": 79.63
+    },
+    "write:cancel-contention-winner": {
+      "requests": 1,
+      "expected_outcomes": 1,
+      "status_counts": {
+        "200": 1
+      },
+      "avg_ms": 22.06,
+      "p95_ms": 22.06,
+      "max_ms": 22.06
+    },
+    "write:complete": {
+      "requests": 8,
+      "expected_outcomes": 8,
+      "status_counts": {
+        "200": 8
+      },
+      "avg_ms": 83.28,
+      "p95_ms": 155.67,
+      "max_ms": 155.67
+    },
+    "write:contention": {
+      "requests": 4,
+      "expected_outcomes": 4,
+      "status_counts": {
+        "200": 1,
+        "409": 3
+      },
+      "avg_ms": 20.78,
+      "p95_ms": 25.28,
+      "max_ms": 25.28
+    },
+    "write:reserve": {
+      "requests": 16,
+      "expected_outcomes": 16,
+      "status_counts": {
+        "200": 16
+      },
+      "avg_ms": 80.91,
+      "p95_ms": 194.48,
+      "max_ms": 194.48
+    },
+    "write:review": {
+      "requests": 8,
+      "expected_outcomes": 8,
+      "status_counts": {
+        "200": 8
+      },
+      "avg_ms": 90.1,
+      "p95_ms": 162.34,
+      "max_ms": 162.34
+    },
+    "write:ship": {
+      "requests": 8,
+      "expected_outcomes": 8,
+      "status_counts": {
+        "200": 8
+      },
+      "avg_ms": 86.75,
+      "p95_ms": 160.56,
+      "max_ms": 160.56
+    },
+    "write:simulate-payment": {
+      "requests": 8,
+      "expected_outcomes": 8,
+      "status_counts": {
+        "200": 8
+      },
+      "avg_ms": 98.4,
+      "p95_ms": 202.88,
+      "max_ms": 202.88
+    }
+  },
+  "failures": []
+}

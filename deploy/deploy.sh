@@ -41,6 +41,18 @@ try:
 except Exception:
     key = b""
 require(len(key) == 32, "app.order.data-key")
+identity = p.get("app.identity.data-key", "")
+if identity:
+    try:
+        require(len(base64.b64decode(identity, validate=True)) == 32, "app.identity.data-key")
+    except Exception:
+        raise SystemExit("missing/invalid setting: app.identity.data-key")
+for name in ("app.order.retention-days", "app.identity.retention.unapproved-days", "app.identity.retention.disabled-days",
+             "app.identity.retention.audit-evidence-days", "app.identity.retention.access-log-days"):
+    try:
+        require(0 <= int(p.get(name, "0")) <= 36500, name)
+    except ValueError:
+        raise SystemExit("missing/invalid setting: " + name)
 PY
 install -d -o secondhand -g secondhand -m 0750 "$APP_DIR/uploads" "$APP_DIR/private-evidence" "$APP_DIR/ai-service/data/index" "$APP_DIR/ai-service/data/metrics" "$APP_DIR/ai-service/data/hf"
 # The knowledge directory is stateful. Install seed files once only during provisioning.

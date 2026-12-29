@@ -81,6 +81,29 @@ def main():
             ok(req(guest,"POST","/api/register",data={"stuid":account,"username":name,"password":password}),"Fixture register")
             login(sess,account,password)
 
+        # V7: applicants' claim data is only disclosed during audited review.
+        claimant=ok(req(buyer,"GET","/api/auth/me"),"Claimant session")["user"]["id"]
+        identity=ok(req(buyer,"POST","/api/user/verify",json={"realName":"测试姓名"}),"Submit synthetic identity claim")
+        require(identity["verificationStatus"]=="PENDING" and not identity["verified"],"No self-approval")
+        base_verify=f"/api/admin/users/{claimant}/verification"
+        roster=ok(req(admin,"GET","/api/admin/users",params={"kw":buyer_id}),"Minimized admin list")["data"]
+        require(len(roster)==1 and roster[0]["stuid"]!=buyer_id and "realName" not in roster[0],"Identity data leaked in bulk list")
+        req(seller,"GET",base_verify+"-detail",403)
+        evidence="SYNTHETIC-AUDIT-ONLY-"+nonce
+        decision={"approved":True,"evidenceReference":evidence}
+        req(admin,"PUT",base_verify,409,json=decision)
+        review_response=req(admin,"GET",base_verify+"-detail")
+        detail=ok(review_response,"Audited claim review")["data"]
+        require("no-store" in review_response.headers.get("Cache-Control","") and detail["stuid"]==buyer_id and detail["realName"]=="测试姓名","Scoped identity disclosure")
+        ok(req(admin,"PUT",base_verify,json=decision),"Synthetic manual approval")
+        req(seller,"GET",base_verify+"-history",403)
+        hist_resp=req(admin,"GET",base_verify+"-history")
+        require("no-store" in hist_resp.headers.get("Cache-Control","") and ok(hist_resp,"Audited history")["data"][0]["evidenceReference"]==evidence,"Audited evidence read")
+        if not args.browser:
+            withdrawn=ok(req(buyer,"POST","/api/user/verification/withdraw",json={}),"Withdraw current identity")
+            require(withdrawn["verificationStatus"]=="NONE" and not withdrawn["verified"],"Withdrawal state")
+            require(ok(req(admin,"GET",base_verify+"-history"),"Retained history")["data"][0]["evidenceReference"]==evidence,"Cannot silently delete historical decision")
+
         payload=ok(req(seller,"POST","/api/goods",data={"title":title,"category":category,"description":"仅本地隔离测试台灯","price":"20.00"},
                        files=[("images",("fixture.png",png_fixture(),"image/png"))]),"Create product fixture")
         goods_id=payload["goodsId"]
@@ -140,10 +163,15 @@ def main():
             cookie=next(c for c in context.cookies() if c["name"]=="CAMPUS_SESSION")
             require(cookie["httpOnly"] and cookie["sameSite"]=="Strict","Browser did not receive secure session attributes")
             require(page.evaluate("localStorage.getItem('token')===null"),"Legacy token persisted")
+            page.goto(base+"/user")
+            expect(page.get_by_text("人工核验通过",exact=True)).to_be_visible(timeout=10000)
+            page.get_by_role("button",name="撤回身份核验",exact=True).click()
+            page.get_by_role("button",name="确认撤回",exact=True).click()
+            expect(page.get_by_role("button",name="申请身份核验",exact=True)).to_be_visible(timeout=10000)
             page.goto(base+"/admin/users")
             expect(page).to_have_url(base+"/forbidden")
             b.close()
-    print("PASS: real Web entry, auth cookie, privileged AI ops token, image ACL, listing audit, index search, SSE, simulated order lifecycle and logout"+(", Chromium" if args.browser else ""))
+    print("PASS: real Web entry, auth cookie, audited identity claim/approval/withdrawal, privileged AI ops token, image ACL, listing audit, index search, SSE, simulated order lifecycle and logout"+(", Chromium" if args.browser else ""))
 
 
 if __name__=="__main__":

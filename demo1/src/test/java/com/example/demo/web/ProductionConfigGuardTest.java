@@ -40,5 +40,11 @@ class ProductionConfigGuardTest {
         assertThatThrownBy(() -> new ProductionConfigGuard().postProcessEnvironment(production()
                 .withProperty("app.order.data-key", "invalid"), null))
             .hasMessageContaining("app.order.data-key");
+        assertThatThrownBy(() -> new ProductionConfigGuard().postProcessEnvironment(production()
+                .withProperty("app.identity.data-key", "invalid"), null))
+            .hasMessageContaining("app.identity.data-key");
+        assertThatThrownBy(() -> new ProductionConfigGuard().postProcessEnvironment(production()
+                .withProperty("app.order.retention-days", "-1"), null))
+            .hasMessageContaining("app.order.retention-days");
     }
 }

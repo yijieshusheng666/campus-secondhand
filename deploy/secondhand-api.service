@@ -1,8 +1,7 @@
 [Unit]
 Description=Secondhand API (Spring Boot)
 After=network-online.target secondhand-ai.service
-Wants=network-online.target
-Requires=secondhand-ai.service
+Wants=network-online.target secondhand-ai.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

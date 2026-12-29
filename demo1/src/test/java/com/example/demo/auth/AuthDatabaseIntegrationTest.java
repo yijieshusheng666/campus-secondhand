@@ -55,13 +55,18 @@ class AuthDatabaseIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired PasswordEncoder passwords;
     @Autowired ObjectMapper json;
+    @Autowired com.example.demo.service.IdentityPrivacy privacy;
+    @Autowired com.example.demo.service.IdentityCipher cipher;
+    @Autowired com.example.demo.mapper.IdentityVerificationAuditMapper identityAudit;
+    @Autowired com.example.demo.mapper.IdentityPrivacyEventMapper identityEvents;
+    @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
     @LocalServerPort int port;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     private static final String PASSWORD="Integration-audit-83624";
     private static final String TEMP="Temporary-audit-197246";
     private static final String REPLACEMENT="Updated-secret-728164";
 
-    private record Reply(int status,JsonNode json,String cookie) {}
+    private record Reply(int status,JsonNode json,String cookie,String cache) {}
     private Reply call(String method,String path,String cookie,String payload,boolean form) throws Exception {
         HttpRequest.Builder builder=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path)).timeout(Duration.ofSeconds(15));
         if(cookie!=null)builder.header("Cookie",cookie);
@@ -70,7 +75,7 @@ class AuthDatabaseIntegrationTest {
         builder.method(method,payload==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(payload,StandardCharsets.UTF_8));
         HttpResponse<String> response=http.send(builder.build(),HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         JsonNode body=response.body().isBlank()?json.nullNode():json.readTree(response.body());
-        return new Reply(response.statusCode(),body,response.headers().firstValue("Set-Cookie").orElse(""));
+        return new Reply(response.statusCode(),body,response.headers().firstValue("Set-Cookie").orElse(""),response.headers().firstValue("Cache-Control").orElse(""));
     }
     private static String enc(String text){return URLEncoder.encode(text,StandardCharsets.UTF_8);}
     private static String sid(){return "audit"+UUID.randomUUID().toString().replace("-","").substring(0,10);}
@@ -109,8 +114,28 @@ class AuthDatabaseIntegrationTest {
         assertEquals("PENDING",pending.json().path("verificationStatus").asText());
         assertFalse(pending.json().path("verified").asBoolean());
         assertFalse(users.findById(buyerId).getVerified());
+        String storedName=jdbc.queryForObject("SELECT real_name FROM users WHERE id=?",String.class,buyerId);
+        assertTrue(storedName.startsWith(com.example.demo.service.IdentityCipher.PREFIX));
+        assertFalse(storedName.contains("李四"));
+        assertEquals(1,jdbc.queryForObject("SELECT identity_data_version FROM users WHERE id=?",Integer.class,buyerId));
+        Reply listUsers=call("GET","/api/admin/users?kw="+enc(buyerSid),admin,null,false);
+        assertEquals(200,listUsers.status());
+        JsonNode brief=listUsers.json().path("data").get(0);
+        assertNotEquals(buyerSid,brief.path("stuid").asText());assertFalse(brief.has("realName"));
+        String detailPath="/api/admin/users/"+buyerId+"/verification-detail";
+        assertEquals(403,call("GET",detailPath,seller,null,false).status());
+        assertFalse(call("GET","/api/users/"+buyerId,admin,null,false).json().has("stuid"));
         String decision="{\"approved\":true,\"evidenceReference\":\"TEST-SYNTHETIC-REGISTRAR-RECORD\"}";
         assertEquals(403,call("PUT","/api/admin/users/"+buyerId+"/verification",seller,decision,false).status());
+        assertEquals(409,call("PUT","/api/admin/users/"+buyerId+"/verification",admin,decision,false).status(),
+                "Direct approval without recorded claim review must fail");
+        Reply detail=call("GET",detailPath,admin,null,false);
+        assertEquals(200,detail.status(),detail.json().toString());
+        assertEquals(buyerSid,detail.json().path("data").path("stuid").asText());
+        assertEquals("李四",detail.json().path("data").path("realName").asText());
+        assertTrue(detail.cache().contains("no-store"));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_privacy_events WHERE user_id=? AND actor_id=? AND action='REVIEW_DETAIL'",
+                Integer.class,buyerId,administrator.getId()));
         Reply approved=call("PUT","/api/admin/users/"+buyerId+"/verification",admin,decision,false);
         assertEquals(200,approved.status(),approved.json().toString());
         assertTrue(approved.json().path("success").asBoolean());
@@ -119,6 +144,20 @@ class AuthDatabaseIntegrationTest {
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=? AND reviewer_id=?",
                 Integer.class,buyerId,administrator.getId()));
         assertEquals(400,call("PUT","/api/admin/users/"+buyerId+"/verification",admin,decision,false).status());
+        String userRef=jdbc.queryForObject("SELECT verification_evidence FROM users WHERE id=?",String.class,buyerId);
+        String auditRef=jdbc.queryForObject("SELECT evidence_reference FROM identity_verification_audit WHERE user_id=?",String.class,buyerId);
+        assertTrue(userRef.startsWith(com.example.demo.service.IdentityCipher.PREFIX));
+        assertTrue(auditRef.startsWith(com.example.demo.service.IdentityCipher.PREFIX));
+        assertNotEquals(userRef,auditRef);
+        assertFalse(userRef.contains("TEST-SYNTHETIC"));assertFalse(auditRef.contains("TEST-SYNTHETIC"));
+        String historyPath="/api/admin/users/"+buyerId+"/verification-history";
+        assertEquals(403,call("GET",historyPath,seller,null,false).status());
+        Reply history=call("GET",historyPath,admin,null,false);
+        assertTrue(history.cache().contains("no-store"));
+        assertEquals(200,history.status(),history.json().toString());
+        assertEquals("TEST-SYNTHETIC-REGISTRAR-RECORD",history.json().path("data").get(0).path("evidenceReference").asText());
+        assertEquals("",call("GET","/api/users/"+buyerId,null,null,false).json().path("realNameMasked").asText());
+        assertEquals("李*",call("GET","/api/users/"+buyerId,buyer,null,false).json().path("realNameMasked").asText());
 
         Goods product=new Goods();product.setTitle("Auth-test synthetic item");product.setCategory("图书教材");
         product.setPrice(new BigDecimal("1.00"));product.setDescription("Synthetic auth regression fixture");
@@ -143,6 +182,17 @@ class AuthDatabaseIntegrationTest {
         assertEquals("test response",list.json().get(0).path("lastContent").asText(),list.json().toString());
         assertEquals(sellerId.longValue(),list.json().get(0).path("peerId").longValue());
 
+        Reply withdrawn=call("POST","/api/user/verification/withdraw",buyer,null,false);
+        assertEquals(200,withdrawn.status());
+        assertEquals("NONE",withdrawn.json().path("verificationStatus").asText());
+        User afterWithdrawal=users.findById(buyerId);
+        assertFalse(afterWithdrawal.getVerified());
+        assertNull(afterWithdrawal.getRealName());assertNull(afterWithdrawal.getVerificationEvidence());
+        assertNotNull(afterWithdrawal.getIdentityRedactedAt());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=?",Integer.class,buyerId));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_privacy_events WHERE user_id=? AND action='SELF_WITHDRAW'",Integer.class,buyerId));
+        assertEquals(200,call("GET","/api/messages/conversations",buyer,null,false).status(),"withdrawal preserves account and trading conversation");
+        assertEquals("TEST-SYNTHETIC-REGISTRAR-RECORD",call("GET",historyPath,admin,null,false).json().path("data").get(0).path("evidenceReference").asText());
         Reply reset=call("POST","/api/admin/users/"+buyerId+"/reset-password",admin,json.writeValueAsString(Map.of("password",TEMP)),false);
         assertEquals(200,reset.status(),reset.json().toString());
         assertFalse(reset.json().toString().contains(TEMP));assertTrue(users.findById(buyerId).getMustChangePassword());
@@ -160,5 +210,48 @@ class AuthDatabaseIntegrationTest {
         Reply logout=call("POST","/api/auth/logout",fresh,null,false);
         assertEquals(200,logout.status());assertTrue(logout.cookie().contains("Max-Age=0"));
         assertEquals(401,call("GET","/api/auth/me",fresh,null,false).status());
+    }
+
+    @Test void legacyPlaintextBackfillAndExplicitRetentionKeepDecisionHistory() throws Exception {
+        // Simulate legacy V6 plaintext rows after V7 has added version flags; the scope is this
+        // separately named disposable DB. Default policy must never purge these old claims.
+        String claimantSid=sid(),reviewerSid=sid(),approvedSid=sid(),disabledSid=sid();
+        Long claimant=register(claimantSid),approvedUser=register(approvedSid),disabled=register(disabledSid);
+        User reviewer=new User();reviewer.setStuid(reviewerSid);reviewer.setUsername("Legacy Reviewer");
+        reviewer.setPassword(passwords.encode(PASSWORD));reviewer.setRole("admin");reviewer.setEnabled(true);reviewer.setCreatedAt(LocalDateTime.now());
+        assertEquals(1,users.insert(reviewer));
+        LocalDateTime old=LocalDateTime.now().minusDays(45);
+        jdbc.update("UPDATE users SET real_name=?,verification_status='PENDING',verification_submitted_at=?,identity_data_version=0 WHERE id=?",
+                "旧身份",old,claimant);
+        jdbc.update("UPDATE users SET real_name=?,verified=TRUE,verification_status='APPROVED',verified_at=?,verification_reviewed_at=?,verification_reviewed_by=?,verification_evidence=?,identity_data_version=0 WHERE id=?",
+                "已核验",old,old,reviewer.getId(),"LEGACY-APPROVED-REF",approvedUser);
+        jdbc.update("UPDATE users SET real_name=?,verification_status='REJECTED',verification_reviewed_at=?,verification_evidence=?,identity_data_version=0,enabled=FALSE,disabled_at=? WHERE id=?",
+                "停用人",old,"LEGACY-DISABLED-REF",old,disabled);
+        jdbc.update("INSERT INTO identity_verification_audit(user_id,reviewer_id,approved,evidence_reference,reviewed_at,identity_data_version) VALUES(?,?,?,?,?,0)",
+                approvedUser,reviewer.getId(),true,"LEGACY-APPROVED-REF",old);
+        privacy.maintain(); // default retention disabled: only encryption.
+        User migrated=users.findById(claimant);
+        assertEquals("PENDING",migrated.getVerificationStatus());assertEquals(1,migrated.getIdentityDataVersion());
+        assertTrue(migrated.getRealName().startsWith(com.example.demo.service.IdentityCipher.PREFIX));
+        assertNotNull(users.findById(disabled).getRealName());
+        assertTrue(users.findById(approvedUser).getVerified());
+        String reviewerCookie=cookie(login(reviewerSid,PASSWORD));
+        assertEquals("旧身份",call("GET","/api/admin/users/"+claimant+"/verification-detail",reviewerCookie,null,false)
+                .json().path("data").path("realName").asText());
+        assertEquals("LEGACY-APPROVED-REF",call("GET","/api/admin/users/"+approvedUser+"/verification-history",reviewerCookie,null,false)
+                .json().path("data").get(0).path("evidenceReference").asText());
+        assertEquals(1,jdbc.queryForObject("SELECT identity_data_version FROM identity_verification_audit WHERE user_id=?",Integer.class,approvedUser));
+
+        // Separately test explicit operator retention in the disposable test DB only.
+        var policy=new com.example.demo.service.IdentityPrivacy(users,identityAudit,identityEvents,transactions,cipher,30,30,30,30);
+        policy.maintain();
+        assertNull(users.findById(claimant).getRealName());assertEquals("NONE",users.findById(claimant).getVerificationStatus());
+        assertNull(users.findById(disabled).getRealName());
+        User approvedRemaining=users.findById(approvedUser);
+        assertTrue(approvedRemaining.getVerified());assertNotNull(approvedRemaining.getRealName());
+        assertNull(approvedRemaining.getVerificationEvidence());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=? AND approved=TRUE",Integer.class,approvedUser));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=? AND evidence_reference IS NULL AND evidence_redacted_at IS NOT NULL",Integer.class,approvedUser));
+        assertTrue(login(claimantSid,PASSWORD).json().path("success").asBoolean(),"student login survives redaction");
     }
 }

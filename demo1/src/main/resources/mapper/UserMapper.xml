@@ -19,16 +19,19 @@
         <result property="verificationReviewedBy" column="verification_reviewed_by"/>
         <result property="verificationEvidence" column="verification_evidence"/>
         <result property="mustChangePassword" column="must_change_password"/>
+        <result property="identityDataVersion" column="identity_data_version"/>
+        <result property="identityRedactedAt" column="identity_redacted_at"/>
+        <result property="disabledAt" column="disabled_at"/>
     </resultMap>
     <sql id="cols">
         id,username,stuid,password,real_name,verified,verified_at,role,avatar,enabled,created_at,
-        verification_status,verification_submitted_at,verification_reviewed_by,verification_reviewed_at,verification_evidence,must_change_password
+        verification_status,verification_submitted_at,verification_reviewed_by,verification_reviewed_at,verification_evidence,must_change_password,identity_data_version,identity_redacted_at,disabled_at
     </sql>
     <sql id="searchWhere">
         <where>
             <if test="kw != null and kw != ''">
                 AND (LOWER(username) LIKE CONCAT('%', LOWER(#{kw}), '%')
-                OR LOWER(IFNULL(stuid,'')) LIKE CONCAT('%', LOWER(#{kw}), '%'))
+                OR stuid=#{kw})
             </if>
             <if test="role != null and role != ''">AND role=#{role}</if>
             <if test="verified != null">AND verified=#{verified}</if>
@@ -50,32 +53,71 @@
         SELECT <include refid="cols"/> FROM users ORDER BY id DESC
     </select>
     <select id="searchPage" resultMap="userMap">
-        SELECT <include refid="cols"/> FROM users <include refid="searchWhere"/>
+        SELECT id,username,stuid,verified,verified_at,role,avatar,enabled,created_at,
+               verification_status,verification_submitted_at,verification_reviewed_at,must_change_password
+        FROM users <include refid="searchWhere"/>
         ORDER BY id DESC LIMIT #{limit} OFFSET #{offset}
     </select>
     <select id="countSearch" resultType="long">
         SELECT COUNT(*) FROM users <include refid="searchWhere"/>
     </select>
     <insert id="insert" parameterType="com.example.demo.entity.User" useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO users (username,stuid,password,real_name,verified,verified_at,role,avatar,enabled,created_at,
-                           verification_status,must_change_password)
-        VALUES (#{username},#{stuid},#{password},#{realName},#{verified},#{verifiedAt},#{role},
-                #{avatar},#{enabled},#{createdAt},#{verificationStatus},#{mustChangePassword})
+        INSERT INTO users (username,stuid,password,verified,role,avatar,enabled,created_at,
+                           verification_status,must_change_password,identity_data_version)
+        VALUES (#{username},#{stuid},#{password},FALSE,#{role},#{avatar},#{enabled},#{createdAt},'NONE',#{mustChangePassword},1)
     </insert>
     <update id="updateProfile">UPDATE users SET username=#{username}, avatar=#{avatar} WHERE id=#{id}</update>
     <update id="updatePassword">UPDATE users SET password=#{password},must_change_password=#{mustChangePassword} WHERE id=#{id}</update>
     <update id="updateRole">UPDATE users SET role=#{role} WHERE id=#{id}</update>
-    <update id="updateEnabled">UPDATE users SET enabled=#{enabled} WHERE id=#{id}</update>
+    <update id="updateEnabled">
+      UPDATE users SET disabled_at=CASE WHEN #{enabled}=TRUE THEN NULL ELSE COALESCE(disabled_at,NOW(6)) END,
+        enabled=#{enabled} WHERE id=#{id}
+    </update>
     <update id="submitVerification">
         UPDATE users SET real_name=#{realName}, verified=FALSE, verified_at=NULL,
         verification_status='PENDING',verification_submitted_at=#{submittedAt},
-        verification_reviewed_by=NULL,verification_reviewed_at=NULL,verification_evidence=NULL
+        verification_reviewed_by=NULL,verification_reviewed_at=NULL,verification_evidence=NULL,
+        identity_data_version=1,identity_redacted_at=NULL
         WHERE id=#{id} AND verification_status IN ('NONE','REJECTED')
     </update>
     <update id="reviewVerification">
         UPDATE users SET verified=#{verified}, verified_at=#{verifiedAt},verification_status=#{status},
-        verification_reviewed_by=#{reviewedBy},verification_reviewed_at=NOW(6),verification_evidence=#{evidence}
-        WHERE id=#{id} AND verification_status='PENDING'
+        verification_reviewed_by=#{reviewedBy},verification_reviewed_at=NOW(6),verification_evidence=#{evidence},identity_data_version=1
+        WHERE id=#{id} AND verification_status='PENDING' AND identity_data_version=1
+    </update>
+    <select id="findLegacyIdentityIds" resultType="long">
+      SELECT id FROM users WHERE identity_data_version=0 ORDER BY id LIMIT 100
+    </select>
+    <update id="migrateIdentity">
+      UPDATE users SET real_name=#{name},verification_evidence=#{evidence},identity_data_version=1
+      WHERE id=#{id} AND identity_data_version=0
+    </update>
+    <sql id="redactIdentityFields">
+      real_name=NULL,verification_evidence=NULL,verified=FALSE,verified_at=NULL,verification_status='NONE',
+      verification_submitted_at=NULL,verification_reviewed_by=NULL,verification_reviewed_at=NULL,
+      identity_data_version=1,identity_redacted_at=NOW(6)
+    </sql>
+    <update id="withdrawIdentity">
+      UPDATE users SET <include refid="redactIdentityFields"/>
+      WHERE id=#{id} AND (verification_status&lt;&gt;'NONE' OR real_name IS NOT NULL OR verification_evidence IS NOT NULL)
+    </update>
+    <update id="redactUnapproved">
+      UPDATE users SET <include refid="redactIdentityFields"/>
+      WHERE identity_data_version=1 AND
+      ((verification_status='PENDING' AND verification_submitted_at&lt;=#{cutoff})
+       OR (verification_status='REJECTED' AND verification_reviewed_at&lt;=#{cutoff}))
+      ORDER BY id LIMIT 100
+    </update>
+    <update id="redactDisabled">
+      UPDATE users SET <include refid="redactIdentityFields"/>
+      WHERE identity_data_version=1 AND enabled=FALSE AND disabled_at IS NOT NULL AND disabled_at&lt;=#{cutoff}
+      AND (verification_status&lt;&gt;'NONE' OR real_name IS NOT NULL OR verification_evidence IS NOT NULL)
+      ORDER BY id LIMIT 100
+    </update>
+    <update id="redactOldReviewEvidence">
+      UPDATE users SET verification_evidence=NULL
+      WHERE identity_data_version=1 AND verification_evidence IS NOT NULL AND verification_reviewed_at&lt;=#{cutoff}
+      ORDER BY id LIMIT 100
     </update>
     <select id="countAll" resultType="long">SELECT COUNT(*) FROM users</select>
     <select id="countVerified" resultType="long">SELECT COUNT(*) FROM users WHERE verified=TRUE AND verification_status='APPROVED'</select>

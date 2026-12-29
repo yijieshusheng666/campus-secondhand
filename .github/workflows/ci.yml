@@ -164,12 +164,20 @@ jobs:
           curl -fsS http://127.0.0.1:8091/healthz
           curl -fsS http://127.0.0.1:8091/api/goods >/dev/null
           curl -fsS -D - http://127.0.0.1:8091/ -o /dev/null | grep -i 'x-content-type-options: nosniff'
-          for svc_port in 'backend 8080' 'backend 9090' 'ai-service 8000' 'db 3306'; do
-            read -r svc port <<<"$svc_port"
-            if docker compose port "$svc" "$port" 2>/dev/null | grep -q ':[0-9]'; then
-              echo "Unexpected published service: $svc $port" >&2; exit 1
-            fi
+          # "docker compose port" can report a placeholder for image EXPOSE entries.
+          # Inspect actual host binding arrays; null means container-only.
+          for svc in backend ai-service db; do
+            cid="$(docker compose ps -q "$svc")"
+            test -n "$cid"
+            bindings="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$cid")"
+            python3 -c 'import json,sys; assert not any((json.loads(sys.argv[1]) or {}).values()), "Unexpected host port binding: "+sys.argv[2]' "$bindings" "$svc"
           done
+          ui="$(docker compose ps -q frontend)"
+          bindings="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$ui")"
+          python3 -c 'import json,sys; b={(v["HostIp"],v["HostPort"]) for values in (json.loads(sys.argv[1]) or {}).values() if values for v in values}; assert b=={("127.0.0.1","8091")}, b' "$bindings"
+          backend="$(docker compose ps -q backend)"
+          mounts="$(docker inspect --format '{{json .Mounts}}' "$backend")"
+          python3 -c 'import json,sys; named={m["Destination"] for m in json.loads(sys.argv[1]) if m["Type"]=="volume" and m["RW"]}; assert {"/app/uploads","/app/private-evidence"}<=named,named' "$mounts"
           docker compose exec -T backend curl -fsS http://127.0.0.1:9090/actuator/health/readiness
           docker compose exec -T backend curl -fsS http://127.0.0.1:9090/actuator/prometheus >/dev/null
           docker compose exec -T ai-service python - <<'PY'
@@ -191,8 +199,14 @@ jobs:
         run: |
           python -m pip install requests
           python scripts/smoke_stack.py --disposable --base-url http://127.0.0.1:8091
+          python scripts/mixed_load_test.py --disposable --base-url http://127.0.0.1:8091 --readers 16 --reads 3
       - name: Smoke TLS reverse proxy with ephemeral CI certificate
         run: |
+          # The real smoke wrote an image. Confirm its upload volume survives
+          # the backend container recreation when switching to prod profile.
+          uploaded="$(docker compose exec -T backend find /app/uploads -type f -print | sort | head -n 1)"
+          test -n "$uploaded"
+          before="$(docker compose exec -T backend sha256sum "$uploaded")"
           mkdir -p certs
           openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -keyout certs/privkey.pem -out certs/fullchain.pem
           # Restrict test certificate material to its owner and container nginx group.
@@ -201,6 +215,17 @@ jobs:
           PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml up --build --wait --wait-timeout 300
           curl -fsS --cacert certs/fullchain.pem https://localhost/healthz
           curl -fsS --cacert certs/fullchain.pem -D - https://localhost/ -o /dev/null | grep -i 'strict-transport-security:'
+          after="$(PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml exec -T backend sha256sum "$uploaded")"
+          test "$before" = "$after"
+          # Real TLS authentication through production guard, secure cookie,
+          # exact Origin and the reused persistent disposable DB.
+          curl -fsS --cacert certs/fullchain.pem -D /tmp/campus-ci-headers -c /tmp/campus-ci-cookies -o /tmp/campus-ci-login.json             -H 'Origin: https://localhost' -H 'X-CSRF-Guard: 1'             --data-urlencode "stuid=$BOOTSTRAP_ADMIN_STUID" --data-urlencode "password=$BOOTSTRAP_ADMIN_PASSWORD"             https://localhost/api/login
+          python3 -c 'import json,pathlib; b=json.loads(pathlib.Path("/tmp/campus-ci-login.json").read_text()); assert b.get("success") and "token" not in b; h=pathlib.Path("/tmp/campus-ci-headers").read_text().lower(); assert "set-cookie:" in h and "secure" in h and "httponly" in h and "samesite=strict" in h'
+          curl -fsS --cacert certs/fullchain.pem -b /tmp/campus-ci-cookies https://localhost/api/auth/me | python3 -c 'import json,sys; assert json.load(sys.stdin)["success"]'
+          rm -f /tmp/campus-ci-{headers,cookies,login.json}
+          gateway="$(PUBLIC_ORIGIN=https://localhost docker compose -f docker-compose.yml -f docker-compose.tls.yml ps -q gateway)"
+          bindings="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$gateway")"
+          python3 -c 'import json,sys; b={v["HostPort"] for values in (json.loads(sys.argv[1]) or {}).values() if values for v in values}; assert b=={"443"},b' "$bindings"
       - name: Logs on failure
         if: failure()
         run: docker compose logs --no-color --tail=100

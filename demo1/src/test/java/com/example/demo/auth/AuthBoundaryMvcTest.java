@@ -37,6 +37,7 @@ class AuthBoundaryMvcTest {
     MessageMapper messages;
     GoodsMapper goods;
     MockMvc mvc;
+    com.example.demo.service.IdentityCipher identityCipher;
 
     @RestController static class Probe {
         @GetMapping("/api/admin/probe") Map<String,Object> admin(){return Map.of("actor",AuthContext.requireUserId());}
@@ -71,8 +72,12 @@ class AuthBoundaryMvcTest {
         AuthCookie cookies=new AuthCookie(tokens,true,new MockEnvironment());
         SecurityOrigins origins=new SecurityOrigins("https://campus.example","https://campus.example");
         AuthInterceptor interceptor=new AuthInterceptor(tokens,users,sessions,rate,origins);
+        identityCipher=new com.example.demo.service.IdentityCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","");
+        var identityPrivacy=new com.example.demo.service.IdentityPrivacy(users,mock(IdentityVerificationAuditMapper.class),
+                mock(IdentityPrivacyEventMapper.class),mock(org.springframework.transaction.support.TransactionTemplate.class),
+                identityCipher,0,0,0,0);
         mvc=MockMvcBuilders.standaloneSetup(new AuthController(users,hashes,sessions,cookies,rate),
-                new UserController(users,credit),new MessageController(messages,goods,users),new Probe())
+                new UserController(users,credit,identityPrivacy),new MessageController(messages,goods,users),new Probe())
                 .addInterceptors(interceptor).build();
     }
     private User user(long id,String sid,String role,String password) {
@@ -156,7 +161,10 @@ class AuthBoundaryMvcTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"realName\":\"李四\",\"verified\":true}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.verified").value(false))
                 .andExpect(jsonPath("$.verificationStatus").value("PENDING"));
-        verify(users).submitVerification(eq(1L),eq("李四"),any(LocalDateTime.class));
+        var encrypted=org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(users).submitVerification(eq(1L),encrypted.capture(),any(LocalDateTime.class));
+        assertFalse(encrypted.getValue().contains("李四"));
+        assertEquals("李四",identityCipher.open("user:1:name",encrypted.getValue()));
         assertFalse(usersData.get(1L).getVerified());
     }
     @Test void messagesRequireSellerPeerAndActualRelationship() throws Exception {

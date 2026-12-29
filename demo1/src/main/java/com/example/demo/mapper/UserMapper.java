@@ -34,6 +34,12 @@ public interface UserMapper {
     int reviewVerification(@Param("id") Long id,@Param("verified") boolean verified,
                            @Param("status") String status,@Param("reviewedBy") Long reviewedBy,
                            @Param("evidence") String evidence,@Param("verifiedAt") LocalDateTime verifiedAt);
+    List<Long> findLegacyIdentityIds();
+    int migrateIdentity(@Param("id")Long id,@Param("name")String name,@Param("evidence")String evidence);
+    int withdrawIdentity(@Param("id")Long id);
+    int redactUnapproved(@Param("cutoff")LocalDateTime cutoff);
+    int redactDisabled(@Param("cutoff")LocalDateTime cutoff);
+    int redactOldReviewEvidence(@Param("cutoff")LocalDateTime cutoff);
     long countAll();
     long countVerified();
     long countAdmins();

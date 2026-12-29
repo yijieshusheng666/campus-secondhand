@@ -22,7 +22,7 @@
 
 ## 数据库迁移
 
-Flyway 是唯一启动迁移入口。空库自动迁移 V1（历史基线）→ V2（数据一致性预检）→ V3（安全约束、订单/认证等升级）→ V4、V5、V6 及后续版本。生产严禁配置 baseline-on-migrate=true、SQL init 或 clean。迁移失败会阻止启动。迁移记录见 flyway_schema_history。
+Flyway 是唯一启动迁移入口。空库自动迁移 V1（历史基线）→ V2（数据一致性预检）→ V3（安全约束、订单/认证等升级）→ V4、V5、V6、V7（身份资料密文、访问审计与留存字段）及后续版本。生产严禁配置 baseline-on-migrate=true、SQL init 或 clean。迁移失败会阻止启动。迁移记录见 flyway_schema_history。
 
 **已有数据库（旧 MyBatis/JPA）不得直接升级主库试错。**
 
@@ -38,7 +38,7 @@ Flyway 是唯一启动迁移入口。空库自动迁移 V1（历史基线）→ 
 
 历史弱默认账号不能作为恢复管理员的途径。若没有可用可信管理员，由有权的数据库管理员验证归属后离线生成 BCrypt 哈希，在维护窗口更新目标账号密码、标记需首次改密并清理该账号会话记录；不得再次通过默认账号密码登录，不要提升旧账号角色。空库可由显式 bootstrap 配对学号和强密码初始化一次。认证资料一律等待管理员核实，不把曾经自动设置的 verified 当成真实认证。
 
-订单收件信息使用 APP_ORDER_DATA_KEY（Base64 32 字节），旧明文由运行时迁移任务处理；终态超过180天的收件信息按策略清理。纠纷证据位于 APP_PRIVATE_EVIDENCE_DIR 独立非公开目录，保留哈希、访问控制和审核链，不自动删除裁决记录。订单密钥须安全持久保管，定期演练密钥与数据库备份恢复；不要仅因为换服务器就重置它。生产应用和 DB 授权按环境划分（首次迁移需要 DDL 权限，后续运行可用独立最小 DML 账号、将迁移独立执行）。
+订单收件信息使用 APP_ORDER_DATA_KEY（Base64 32 字节），旧明文由运行时迁移任务处理；终态收件信息仅在显式配置 ORDER_RETENTION_DAYS（app.order.retention-days / APP_ORDER_RETENTION_DAYS，0..36500；默认0禁止定时清理）后按策略进行有界脱敏，保留订单与资金记录；180天仅为回归测试 fixture，不作为线上默认。纠纷证据位于 APP_PRIVATE_EVIDENCE_DIR 独立非公开目录，保留哈希、访问控制和审核链，不自动删除裁决记录。身份资料使用独立 AES-GCM 密钥；可配置 IDENTITY_DATA_KEY（系统属性 app.identity.data-key / APP_IDENTITY_DATA_KEY，Base64 32 字节），留空时基于订单密钥进行有域分离的 HMAC 派生，不直接复用 AES 密钥。启用后不能随意在显式密钥和派生密钥间切换，轮换前需专门设计可恢复的重加密迁移并备份相关密钥。学号仍用于登录/唯一索引，保证最小授权、列表脱敏和必要的精确查询，不宣称全部字段都加密。身份用户可主动撤回资料；管理员仅在待审核详情/受限历史里按需访问并审计。对于未通过/待审资料、禁用账号资料、历史证据和访问审计日志，IDENTITY_UNAPPROVED_DAYS、IDENTITY_DISABLED_DAYS、IDENTITY_AUDIT_EVIDENCE_DAYS、IDENTITY_ACCESS_LOG_DAYS（0..36500；默认0不自动删除）由实际运营/合规政策单独批准后启用，不能默认销毁争议记录或用户历史。备份须按同一保留期限处理并做密钥恢复演练。订单密钥须安全持久保管，定期演练密钥与数据库备份恢复；不要仅因为换服务器就重置它。生产应用和 DB 授权按环境划分（首次迁移需要 DDL 权限，后续运行可用独立最小 DML 账号、将迁移独立执行）。
 
 ## 3. 非容器 Linux 服务（可选）
 
@@ -48,7 +48,7 @@ Flyway 是唯一启动迁移入口。空库自动迁移 V1（历史基线）→ 
 - /opt/secondhand/ai-service/.env：从 ai-service.env.template 复制并配置相同 token；只使用本项目合法的 API key；
 - 独立可写目录：uploads、private-evidence、AI data，文件仅运行账号访问。知识库种子首次复制一次，之后保留运营目录，不覆盖已编辑内容；
 - 复制两个 systemd unit 到 /etc/systemd/system/，后端只绑定 127.0.0.1:8081、管理端口 9091，AI 只绑定 127.0.0.1:8010、单 worker；
-- nginx-secondhand.conf 为独立 HTTPS 8091 模板，证书路径为 /etc/nginx/tls/fullchain.pem、privkey.pem，复制 nginx/security-headers.conf 到 /etc/nginx/snippets/secondhand-security-headers.conf，先配置实际域名与端口，不与既有站点冲突。
+- nginx-secondhand.conf 为独立 HTTPS 8091 模板，证书路径为 /etc/nginx/tls/fullchain.pem、privkey.pem，复制 nginx/security-headers.conf 到 /etc/nginx/snippets/secondhand-security-headers.conf，先配置实际域名与端口，不与既有站点冲突。该模板应在 nginx http 上下文 include，访问日志仅记方法、路径及响应指标，不记录查询参数、请求体、认证头或 Cookie；错误日志同样须限制访问与保留期限。外层代理也须排除包含身份查询和其他敏感内容的原始 URL/请求体。
 - 由服务器管理员执行 bash /opt/secondhand/deploy/deploy.sh；该脚本只校验当前配置、准备独立目录、按健康检查顺序重启并重载 Nginx，不会复用其他项目密钥、改其他站点配置、自动修改已有 DB 用户或用猜测的账号重建索引。
 
 ## 4. 健康检查、监控及告警

@@ -25,8 +25,11 @@ public class OrderPrivacy {
     private final OrderMapper orders;
     private final TransactionTemplate tx;
     private final SecretKeySpec key;
-    public OrderPrivacy(OrderMapper orders,TransactionTemplate tx,@Value("${app.order.data-key:}") String configured) {
-        this.orders=orders; this.tx=tx;
+    private final int retentionDays;
+    public OrderPrivacy(OrderMapper orders,TransactionTemplate tx,@Value("${app.order.data-key:}") String configured,
+                        @Value("${app.order.retention-days:0}")int retentionDays) {
+        if(retentionDays<0||retentionDays>36500)throw new IllegalArgumentException("Order privacy retention days must be 0..36500 (0 disables redaction)");
+        this.orders=orders; this.tx=tx;this.retentionDays=retentionDays;
         if (configured==null||configured.isBlank()) {
             this.key=null;
             LoggerFactory.getLogger(getClass()).warn("Order data key missing: new orders disabled until APP_ORDER_DATA_KEY is configured");
@@ -42,7 +45,6 @@ public class OrderPrivacy {
     }
     private String encrypt(Order o,String field,String value) {
         if(value==null)return null;
-        if(value.startsWith(PREFIX)&&decrypt(o,field,value)!=null)return value;
         if (key==null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"订单隐私保护暂未配置");
         try {
             byte[] nonce=new byte[12]; RANDOM.nextBytes(nonce);
@@ -87,25 +89,26 @@ public class OrderPrivacy {
     public void renderFor(Order o,Long actor) {
         boolean visible=actor!=null && (actor.equals(o.getBuyerId())
             ||(actor.equals(o.getSellerId())&&!OrderStateMachine.PENDING_PAY.equals(o.getStatus())&&!OrderLifecycle.terminal(o.getStatus())));
-        if (visible) {
+        if (visible && o.getShippingDataVersion()==1) {
             o.setReceiver(decrypt(o,"receiver",o.getReceiver()));
             o.setPhone(decrypt(o,"phone",o.getPhone()));
             o.setAddress(decrypt(o,"address",o.getAddress()));
         } else { o.setReceiver(null);o.setPhone(null);o.setAddress(null); }
     }
 
-    /** Bounded legacy backfill, followed by retention purge (terminal transactions older than 180 days). */
+    /** Bounded legacy encryption; terminal contact redaction requires an explicit operator retention period. */
     @Scheduled(fixedDelay=60000,initialDelay=3000)
     public void maintain() {
         if (key==null) return;
         for(Long id:orders.findLegacyPrivateIds()) {
             tx.executeWithoutResult(s->{
                 Order order=orders.findByIdForUpdate(id);
-                if(order==null)return;
+                if(order==null||order.getShippingDataVersion()!=0)return;
                 protect(order);
-                orders.updatePrivate(id,order.getReceiver(),order.getPhone(),order.getAddress());
+                if(orders.updatePrivate(id,order.getReceiver(),order.getPhone(),order.getAddress())!=1)
+                    throw new IllegalStateException("Order privacy migration raced");
             });
         }
-        orders.purgeTerminalPrivate(LocalDateTime.now().minusDays(180));
+        if(retentionDays>0)orders.purgeTerminalPrivate(LocalDateTime.now().minusDays(retentionDays));
     }
 }

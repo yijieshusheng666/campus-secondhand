@@ -71,6 +71,7 @@ class TradeIntegrationTest {
         props.add("spring.flyway.enabled",()->true);
         props.add("spring.sql.init.mode",()->"never");
         props.add("app.order.data-key",()->BASE64KEY);
+        props.add("app.order.retention-days",()->"180"); // synthetic disposable test policy only
         props.add("app.auth.secret",()->"trade-test-secret-not-production-987654321");
         props.add("app.auth.cookie-secure",()->false);
         props.add("app.bootstrap.demo",()->false);
@@ -253,6 +254,10 @@ class TradeIntegrationTest {
         db.update("UPDATE goods SET status='已下架' WHERE id=?",g);
         transition(seller,order,OrderStateMachine.REFUNDED);
         assertEquals(Goods.STATUS_OFF,goods.findById(g).getStatus());
+        db.update("UPDATE orders SET settled_at=NULL, created_at=? WHERE id=?",LocalDateTime.now().minusDays(181),order);
+        privacy.maintain();
+        assertNotNull(db.queryForObject("SELECT receiver FROM orders WHERE id=?",String.class,order),
+                "unknown legacy terminal date must not be inferred from creation date");
         db.update("UPDATE orders SET settled_at=? WHERE id=?",LocalDateTime.now().minusDays(181),order);
         privacy.maintain();
         assertNull(db.queryForObject("SELECT receiver FROM orders WHERE id=?",String.class,order));

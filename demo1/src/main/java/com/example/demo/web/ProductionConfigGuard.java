@@ -30,12 +30,23 @@ public final class ProductionConfigGuard implements EnvironmentPostProcessor, Or
         require(env.getProperty("ai.ops.token", "").getBytes(StandardCharsets.UTF_8).length >= 32,
                 "ai.ops.token");
         require(validKey(env.getProperty("app.order.data-key", "")), "app.order.data-key");
+        String identityKey = env.getProperty("app.identity.data-key", "");
+        require(identityKey.isBlank() || validKey(identityKey), "app.identity.data-key");
+        for (String retention : java.util.List.of("app.order.retention-days",
+                "app.identity.retention.unapproved-days", "app.identity.retention.disabled-days",
+                "app.identity.retention.audit-evidence-days", "app.identity.retention.access-log-days")) {
+            require(validRetention(env.getProperty(retention, "0")), retention);
+        }
         String jdbc = env.getProperty("spring.datasource.url", "").toLowerCase(Locale.ROOT);
         require(jdbc.startsWith("jdbc:mysql://")
                         && jdbc.matches(".*[?&]sslmode=(required|verify_ca|verify_identity)(&.*)?")
                         && !jdbc.matches(".*[?&]sslmode=(disabled|preferred)(&.*)?")
                         && !jdbc.contains("usessl=false"),
                 "spring.datasource.url (TLS required)");
+    }
+    private static boolean validRetention(String value) {
+        try { int n = Integer.parseInt(value); return n >= 0 && n <= 36500; }
+        catch (NumberFormatException e) { return false; }
     }
     private static boolean validKey(String s) {
         try { return Base64.getDecoder().decode(s).length == 32; }

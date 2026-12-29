@@ -26,6 +26,7 @@ import com.example.demo.mapper.StatsMapper;
 import com.example.demo.mapper.UserMapper;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.PageBounds;
+import com.example.demo.service.IdentityPrivacy;
 
 /**
  * 管理端跨域查询：用户总览、全量订单、全量商品、平台统计。
@@ -59,7 +60,7 @@ public class AdminQueryController {
     private StatsMapper statsMapper;
 
     /**
-     * 用户总览。支持按昵称 / 学号模糊搜，以及按角色、实名状态过滤。
+     * 用户总览。支持昵称模糊搜索 / 完整学号精确查询，以及按角色、实名状态过滤。
      */
     @GetMapping("/users")
     public ResponseEntity<?> users(@RequestParam(required=false) String kw,
@@ -185,16 +186,15 @@ public class AdminQueryController {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", u.getId());
         m.put("username", u.getUsername());
-        m.put("stuid", u.getStuid());
+        m.put("stuid", IdentityPrivacy.maskedStudentNumber(u.getStuid()));
         // realName 只回传脱敏值：列表页要能确认"这人实名过"，
         // 但不需要（也不应该）看到完整姓名。
-        m.put("realNameMasked", maskName(u.getRealName()));
+        m.put("realNameMasked", "");
         m.put("verified", Boolean.TRUE.equals(u.getVerified()));
         m.put("verificationStatus",u.getVerificationStatus());
         m.put("verificationSubmittedAt",u.getVerificationSubmittedAt());
         m.put("verificationReviewedAt",u.getVerificationReviewedAt());
         m.put("mustChangePassword",u.getMustChangePassword());
-        if("PENDING".equals(u.getVerificationStatus())) m.put("realName",u.getRealName());
         m.put("role", nullToEmpty(u.getRole()));
         m.put("avatar", u.getAvatar());
         m.put("enabled", Boolean.TRUE.equals(u.getEnabled()));
@@ -219,18 +219,6 @@ public class AdminQueryController {
         m.put("paidAt", o.getPaidAt());
         m.put("settledAt", o.getSettledAt());
         return m;
-    }
-
-    /** 姓名脱敏：张三 -> 张*；张三丰 -> 张*丰。空值返回空串。 */
-    private String maskName(String realName) {
-        String n = realName == null ? "" : realName.trim();
-        if (n.isEmpty()) {
-            return "";
-        }
-        if (n.length() == 1) {
-            return n + "*";
-        }
-        return n.charAt(0) + "*" + n.substring(n.length() - 1);
     }
 
     private String nullToEmpty(String s) {

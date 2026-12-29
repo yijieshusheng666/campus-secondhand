@@ -29,6 +29,15 @@ public class User {
     @JsonIgnore
     private String verificationEvidence;
     private boolean mustChangePassword;
+    @JsonIgnore private int identityDataVersion;
+    @JsonIgnore private LocalDateTime identityRedactedAt;
+    @JsonIgnore private LocalDateTime disabledAt;
+    public int getIdentityDataVersion(){return identityDataVersion;}
+    public void setIdentityDataVersion(int value){identityDataVersion=value;}
+    public LocalDateTime getIdentityRedactedAt(){return identityRedactedAt;}
+    public void setIdentityRedactedAt(LocalDateTime value){identityRedactedAt=value;}
+    public LocalDateTime getDisabledAt(){return disabledAt;}
+    public void setDisabledAt(LocalDateTime value){disabledAt=value;}
 
     public String getVerificationStatus() { return verificationStatus == null ? "NONE" : verificationStatus; }
     public void setVerificationStatus(String value) { this.verificationStatus=value; }

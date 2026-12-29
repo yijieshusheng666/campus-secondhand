@@ -19,8 +19,12 @@ DIST = Path(__file__).resolve().parents[1] / "dist"
 SESSIONS = {}
 REQUESTS = []
 PRIVATE_ANSWER = "这是隔离测试的个人信息"
+TEST_REAL_NAME = "测试姓名"
+TEST_STUID = "202600123456"
+IDENTITY = {"name": TEST_REAL_NAME}
+IDENTITY_EVENTS = {"withdraw": 0, "detail": 0, "history": 0, "approval": 0, "submit": 0}
 USERS = {
-    "student": {"id": 1, "username": "同学甲", "stuid": "student", "role": "user"},
+    "student": {"id": 1, "username": "同学甲", "stuid": TEST_STUID, "role": "user", "verified": False, "verificationStatus": "PENDING"},
     "admin": {"id": 2, "username": "测试管理", "stuid": "admin", "role": "admin"},
     "reset": {"id": 3, "username": "改密测试", "stuid": "reset", "role": "user", "mustChangePassword": True},
 }
@@ -61,13 +65,37 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply([])
         if path in ("/api/disputes", "/api/reviews"):
             return self.reply({"success": True, "data": [], "sent": []})
+        if path == "/api/users/1":
+            user = SESSIONS.get(self.session())
+            if not user or user["id"] != 1:
+                return self.reply({"success": False}, 403)
+            return self.reply({**USERS["student"], "realNameMasked": "测**" if user.get("verified") else ""})
         if path == "/api/admin/users":
             if SESSIONS.get(self.session(), {}).get("role") != "admin":
                 return self.reply({"success": False}, 403)
+            student = USERS["student"]
             return self.reply({"success": True, "total": 1, "data": [{
-                **USERS["student"], "verified": False, "enabled": True, "verificationStatus": "PENDING",
-                "realName": "测试姓名"
+                **student, "stuid": "20***56", "enabled": True,
+                # Stale/overbroad payload deliberately included here to prove client defense.
+                "realName": IDENTITY["name"], "evidenceReference": "DO-NOT-RENDER-IN-LIST"
             }]})
+        if path in ("/api/admin/users/1/verification-detail", "/api/admin/users/1/verification-history"):
+            if SESSIONS.get(self.session(), {}).get("role") != "admin":
+                return self.reply({"success": False}, 403)
+            if path.endswith("verification-detail"):
+                if USERS["student"]["verificationStatus"] != "PENDING":
+                    return self.reply({"success": False}, 409)
+                IDENTITY_EVENTS["detail"] += 1
+                return self.reply({"success": True, "data": {
+                    "id": 1, "username": "同学甲", "stuid": TEST_STUID,
+                    "realName": IDENTITY["name"], "verificationStatus": "PENDING"
+                }})
+            IDENTITY_EVENTS["history"] += 1
+            return self.reply({"success": True, "total": 3, "page": 1, "size": 20, "data": [
+                {"id": 1, "userId": 1, "reviewerId": 2, "approved": False, "evidenceReference": "SCHOOL-2026-001", "reviewedAt": "2026-12-20T10:00:00"},
+                {"id": 2, "userId": 1, "reviewerId": 2, "approved": True, "evidenceReference": None, "reviewedAt": "2026-09-20T10:00:00", "evidenceRedactedAt": "2026-12-20T10:00:00"},
+                {"id": 3, "userId": 1, "reviewerId": 2, "approved": False, "evidenceReference": "原始材料 私密文本", "reviewedAt": "2026-12-19T10:00:00"}
+            ]})
         if path.startswith("/api/"):
             return self.reply({"success": True, "data": []})
         target = (DIST / path.lstrip("/")).resolve()
@@ -95,6 +123,24 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/auth/logout", "/api/auth/change-password"):
             SESSIONS.pop(self.session(), None)
             return self.reply({"success": True}, cookie="CAMPUS_SESSION=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+        if path == "/api/user/verification/withdraw":
+            user = SESSIONS.get(self.session())
+            if not user or user["id"] != 1:
+                return self.reply({"success": False}, 403)
+            IDENTITY_EVENTS["withdraw"] += 1
+            IDENTITY["name"] = ""
+            user.update(verified=False, verificationStatus="NONE")
+            return self.reply({"success": True, "verified": False, "verificationStatus": "NONE", "realNameMasked": ""})
+        if path == "/api/user/verify":
+            user = SESSIONS.get(self.session())
+            if not user or user["id"] != 1:
+                return self.reply({"success": False}, 403)
+            body = json.loads(raw)
+            assert set(body) == {"realName"}, "application must not send caller identity or extraneous material"
+            IDENTITY_EVENTS["submit"] += 1
+            IDENTITY["name"] = body["realName"]
+            user.update(verified=False, verificationStatus="PENDING")
+            return self.reply({"success": True, "verified": False, "verificationStatus": "PENDING", "realNameMasked": ""})
         if path == "/api/ai/chat/stream":
             body = json.loads(raw)
             REQUESTS.append(body)
@@ -109,6 +155,20 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 payload = frame({"event": "meta", "personal": False}) + frame({"event": "delta", "text": "你好"}) + frame({"event": "done", "mode": "extractive", "answer": "你好"})
             return self.reply(payload, kind="text/event-stream")
+        return self.reply({"success": True})
+
+
+    def do_PUT(self):
+        path = urlparse(self.path).path
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        if path != "/api/admin/users/1/verification" or self.headers.get("X-CSRF-Guard") != "1":
+            return self.reply({"success": False}, 403)
+        if SESSIONS.get(self.session(), {}).get("role") != "admin" or not IDENTITY_EVENTS["detail"]:
+            return self.reply({"success": False}, 403)
+        assert set(body) == {"approved", "evidenceReference"}
+        assert body["evidenceReference"] == "SCHOOL-2026-NEW"
+        IDENTITY_EVENTS["approval"] += 1
+        USERS["student"].update(verified=body["approved"], verificationStatus="APPROVED" if body["approved"] else "REJECTED")
         return self.reply({"success": True})
 
 
@@ -166,6 +226,29 @@ def main():
             ask("流式断流", "回复未完整返回，请稍后重试。")
             expect(panel.get_by_text("服务暂不可用")).to_be_visible()
             assert "不应保留的片段" not in panel.inner_text()
+            # Identity withdrawal is explicit, cancellable and only changes the current verification.
+            page.goto(base + "/user")
+            expect(page.get_by_text("待人工核验", exact=True)).to_be_visible()
+            withdrawal = page.get_by_role("button", name="撤回身份核验", exact=True)
+            withdrawal.click()
+            page.get_by_role("button", name="保留认证", exact=True).click()
+            assert IDENTITY_EVENTS["withdraw"] == 0
+            withdrawal.click()
+            page.get_by_role("button", name="确认撤回", exact=True).click()
+            expect(page.get_by_text("未实名", exact=True)).to_be_visible()
+            expect(withdrawal).to_have_count(0)
+            assert IDENTITY_EVENTS["withdraw"] == 1 and not IDENTITY["name"]
+            assert page.url == base + "/user"
+            page.get_by_role("button", name="申请身份核验", exact=True).click()
+            page.get_by_placeholder("请输入 2-10 位中文真实姓名").fill(TEST_REAL_NAME)
+            page.get_by_role("button", name="提交核验申请", exact=True).click()
+            expect(page.get_by_text("待人工核验", exact=True)).to_be_visible()
+            assert IDENTITY_EVENTS["submit"] == 1 and IDENTITY["name"] == TEST_REAL_NAME
+            assert TEST_REAL_NAME not in page.locator("body").text_content()
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(withdrawal).to_be_visible()
+            assert page.locator(".menu-row").evaluate("(el) => el.scrollWidth <= el.clientWidth + 2")
+            page.set_viewport_size({"width": 1280, "height": 850})
             page.get_by_role("button", name="退出", exact=True).click()
             page.get_by_role("button", name="确定退出").click()
             expect(page).to_have_url(base + "/login")
@@ -183,9 +266,52 @@ def main():
             page.goto(base + "/admin/users")
             expect(page.get_by_text("待人工核验",exact=True)).to_be_visible()
             expect(page.get_by_role("button",name="核验申请")).to_be_visible()
+            assert TEST_REAL_NAME not in page.locator("body").text_content()
+            assert TEST_STUID not in page.locator("body").text_content()
+            assert "DO-NOT-RENDER-IN-LIST" not in page.locator("body").text_content()
+            assert IDENTITY_EVENTS["detail"] == 0 and IDENTITY_EVENTS["history"] == 0
+            page.get_by_role("button", name="核验申请", exact=True).click()
+            dialog = page.locator(".el-dialog:visible")
+            decision = dialog.get_by_role("button", name="人工核验通过", exact=True)
+            expect(decision).to_be_disabled()
+            assert TEST_REAL_NAME not in dialog.text_content()
+            dialog.get_by_role("button", name="读取待核验资料", exact=True).click()
+            expect(dialog.get_by_text(TEST_REAL_NAME, exact=True)).to_be_visible()
+            expect(dialog.get_by_text(TEST_STUID, exact=True)).to_be_visible()
+            expect(decision).to_be_enabled()
+            assert IDENTITY_EVENTS["detail"] == 1
+            dialog.get_by_role("button", name="查看核验历史", exact=True).click()
+            expect(dialog.get_by_text("审核记录编号：SCHOOL-2026-001")).to_be_visible()
+            expect(dialog.get_by_text("审核记录编号：已按留存政策清除")).to_be_visible()
+            expect(dialog.get_by_text("审核记录编号：历史格式不符合最小披露要求，已隐藏")).to_be_visible()
+            assert "原始材料 私密文本" not in dialog.text_content()
+            assert IDENTITY_EVENTS["history"] == 1
+            dialog.get_by_role("button", name="关闭", exact=True).click()
+            expect(page.locator(".el-dialog:visible")).to_have_count(0)
+            assert TEST_REAL_NAME not in page.locator("body").text_content()
+            assert TEST_STUID not in page.locator("body").text_content()
+            assert "SCHOOL-2026-001" not in page.locator("body").text_content()
+            # Re-opening never reuses old raw details or approval authorization.
+            page.get_by_role("button", name="核验申请", exact=True).click()
+            expect(decision).to_be_disabled()
+            dialog.get_by_role("button", name="读取待核验资料", exact=True).click()
+            expect(decision).to_be_enabled()
+            decision.click()
+            reference = page.get_by_placeholder("校方核验记录编号")
+            reference.fill("原始材料 私密文本")
+            page.get_by_role("button", name="提交人工结论", exact=True).click()
+            expect(page.get_by_text("请输入1–120位记录编号（字母、数字或编号符号，不含空格）")).to_be_visible()
+            assert IDENTITY_EVENTS["approval"] == 0
+            reference.fill("SCHOOL-2026-NEW")
+            page.get_by_role("button", name="提交人工结论", exact=True).click()
+            expect(page.locator(".el-table").get_by_text("人工核验通过", exact=True)).to_be_visible()
+            expect(page.locator(".el-dialog:visible")).to_have_count(0)
+            assert IDENTITY_EVENTS["approval"] == 1
+            assert TEST_REAL_NAME not in page.locator("body").text_content()
+            assert TEST_STUID not in page.locator("body").text_content()
             assert not errors, errors
             browser.close()
-        print("PASS: production UI/isolated mock auth, cross-tab logout, role and password routes, SSE personal/truncation, admin verification")
+        print("PASS: production UI/isolated mock auth, cross-tab logout, role and password routes, SSE personal/truncation, admin verification, withdrawal and scoped privacy")
     finally:
         server.shutdown()
         server.server_close()

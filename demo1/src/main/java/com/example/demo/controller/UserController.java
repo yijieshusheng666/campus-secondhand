@@ -12,6 +12,7 @@ import com.example.demo.auth.AuthContext;
 import com.example.demo.entity.User;
 import com.example.demo.mapper.UserMapper;
 import com.example.demo.service.CreditService;
+import com.example.demo.service.IdentityPrivacy;
 
 @RestController
 @RequestMapping("/api")
@@ -19,19 +20,22 @@ public class UserController {
     private static final Set<String> AVATARS=Set.of("avatar-1","avatar-2","avatar-3","avatar-4");
     private final UserMapper users;
     private final CreditService credit;
-    public UserController(UserMapper users,CreditService credit) { this.users=users; this.credit=credit; }
+    private final IdentityPrivacy privacy;
+    public UserController(UserMapper users,CreditService credit,IdentityPrivacy privacy) {
+        this.users=users;this.credit=credit;this.privacy=privacy;
+    }
 
     @GetMapping("/users/{id}")
     public ResponseEntity<Map<String,Object>> getById(@PathVariable Long id) {
         User user=users.findById(id);
-        boolean privateView=id.equals(AuthContext.userIdOrNull()) || AuthContext.isAdmin();
+        boolean privateView=id.equals(AuthContext.userIdOrNull());
         if(user==null || (!Boolean.TRUE.equals(user.getEnabled()) && !privateView))return ResponseEntity.notFound().build();
         Map<String,Object> body=new LinkedHashMap<>();
         body.put("id",user.getId());body.put("username",user.getUsername());body.put("avatar",user.getAvatar());
         body.put("verified",Boolean.TRUE.equals(user.getVerified()));
-        body.put("realNameMasked",Boolean.TRUE.equals(user.getVerified())?maskName(user.getRealName()):"");
+        body.put("realNameMasked",privateView?privacy.maskedOwnName(user):"");
         body.putAll(credit.summaryOf(user.getId()));
-        // Full student number and account role are strictly self/admin data; public views are whitelisted.
+        // Full student number, role and masked name belong to self only; review access has its own audited admin endpoint.
         if(privateView) {
             body.put("stuid",user.getStuid());
             body.put("role",user.getRole());
@@ -77,29 +81,35 @@ public class UserController {
         String realName=raw.toString().trim();
         if(!realName.matches("^[\\p{IsHan}·]{2,10}$"))return fail("请填写2-10位中文真实姓名");
         LocalDateTime now=LocalDateTime.now();
-        if(users.submitVerification(id,realName,now)!=1)
+        String encrypted=privacy.protectName(id,realName);
+        if(users.submitVerification(id,encrypted,now)!=1)
             return ResponseEntity.status(409).body(Map.of("success",false,"message","认证状态已变更，请刷新后重试"));
-        user.setRealName(realName);user.setVerified(false);user.setVerifiedAt(null);
+        user.setRealName(encrypted);user.setIdentityDataVersion(1);user.setVerified(false);user.setVerifiedAt(null);
         user.setVerificationStatus("PENDING");user.setVerificationSubmittedAt(now);
         return ResponseEntity.ok(status(user,"已提交身份信息，待管理员核验；尚未实名认证"));
+    }
+
+    @PostMapping("/user/verification/withdraw")
+    @Transactional
+    public ResponseEntity<Map<String,Object>> withdraw(){
+        Long id=AuthContext.requireUserId();
+        User user=users.findByIdForUpdate(id);
+        if(user==null||!Boolean.TRUE.equals(user.getEnabled()))return fail("用户不存在或不可用");
+        privacy.withdraw(user);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of(
+                "success",true,"verified",false,"verificationStatus","NONE","realNameMasked","",
+                "message","已撤回当前身份核验并清除当前资料；历史审核按留存政策保存，账号及交易不删除"));
     }
 
     private static ResponseEntity<Map<String,Object>> fail(String message) {
         return ResponseEntity.badRequest().body(Map.of("success",false,"message",message));
     }
-    private static Map<String,Object> status(User user,String message) {
+    private Map<String,Object> status(User user,String message) {
         Map<String,Object> result=new LinkedHashMap<>();
         result.put("success",true);result.put("message",message);result.put("verified",Boolean.TRUE.equals(user.getVerified()));
         result.put("verificationStatus",user.getVerificationStatus());
         result.put("verificationSubmittedAt",user.getVerificationSubmittedAt());
-        result.put("realNameMasked",Boolean.TRUE.equals(user.getVerified())?maskName(user.getRealName()):"");
+        result.put("realNameMasked",privacy.maskedOwnName(user));
         return result;
-    }
-    private static String maskName(String name) {
-        if(name==null||name.isBlank())return "";
-        int count=name.codePointCount(0,name.length());
-        if(count==1)return "*";
-        int first=name.offsetByCodePoints(0,1);
-        return name.substring(0,first)+"*".repeat(count-1);
     }
 }

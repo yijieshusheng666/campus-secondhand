@@ -77,3 +77,11 @@ app:
     cookie-secure: true
   bootstrap:
     demo: false
+  order:
+    retention-days: 0
+  identity:
+    retention:
+      unapproved-days: 0
+      disabled-days: 0
+      audit-evidence-days: 0
+      access-log-days: 0

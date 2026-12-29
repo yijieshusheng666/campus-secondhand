@@ -28,7 +28,7 @@ import com.example.demo.service.GoodsIndexSync;
 import com.example.demo.service.OrderLifecycle;
 import com.example.demo.auth.PasswordPolicy;
 import com.example.demo.mapper.AuthSessionMapper;
-import com.example.demo.mapper.IdentityVerificationAuditMapper;
+import com.example.demo.service.IdentityPrivacy;
 import com.example.demo.service.OrderStateMachine;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
@@ -60,7 +60,7 @@ public class AdminManageController {
     private GoodsIndexSync index;
     @Autowired private OrderLifecycle lifecycle;
     @Autowired private AuthSessionMapper sessions;
-    @Autowired private IdentityVerificationAuditMapper verificationAudit;
+    @Autowired private IdentityPrivacy identityPrivacy;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -180,16 +180,17 @@ public class AdminManageController {
     public ResponseEntity<?> verifyIdentity(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         if (!activeAdminLocked()) return forbidden();
         User user = userMapper.findByIdForUpdate(id);
-        String evidence = RequestUtils.textOf(body, "evidenceReference");
+        String evidence = body.get("evidenceReference") instanceof String ref?ref.trim():"";
         if (id.equals(AuthContext.requireUserId())) return ResponseEntity.badRequest().body(ApiResponses.fail("不能审批自己的实名申请"));
-        if (user == null || user.getRealName() == null || !"PENDING".equals(user.getVerificationStatus()) || evidence.isBlank() || evidence.length() > 200)
+        if (user == null || user.getRealName() == null || !"PENDING".equals(user.getVerificationStatus()) || evidence.isBlank() || evidence.length() > 200 || evidence.codePoints().anyMatch(Character::isISOControl))
             return ResponseEntity.badRequest().body(ApiResponses.fail("需先核对学校权威记录并填写证据编号"));
         if (!(body.get("approved") instanceof Boolean)) return ResponseEntity.badRequest().body(ApiResponses.fail("请选择审核结论"));
+        if(!identityPrivacy.reviewedClaimRecently(user,AuthContext.requireUserId()))
+            return ResponseEntity.status(409).body(ApiResponses.fail("请先打开本次待审身份详情并核对校方记录（30分钟内有效）"));
         boolean approved = boolOf(body.get("approved"));
         LocalDateTime now=LocalDateTime.now();
-        if(userMapper.reviewVerification(id,approved,approved?"APPROVED":"REJECTED",AuthContext.requireUserId(),evidence,approved?now:null)!=1)
+        if(!identityPrivacy.recordDecision(user,approved,AuthContext.requireUserId(),evidence,now))
             return ResponseEntity.status(409).body(ApiResponses.fail("实名申请状态已变化"));
-        if(verificationAudit.append(id,AuthContext.requireUserId(),approved,evidence,now)!=1)throw new IllegalStateException("Verification audit failed");
         return ResponseEntity.ok(ApiResponses.ok(approved ? "人工认证通过" : "未通过认证"));
     }
 

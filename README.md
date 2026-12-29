@@ -8,7 +8,7 @@
 
 安装 Docker Engine + Compose v2，在仓库根目录操作：
 
-1. 复制 .env.example 为 .env（Git 已忽略）；生成**各自不同**的 MySQL root/应用密码、AUTH_SECRET、OPS_TOKEN 与 ORDER_DATA_KEY，例：openssl rand -hex 32，订单数据密钥则用 openssl rand -base64 32。保存于安全位置；不要把省略号、样例值当作真实凭据。密钥不应每次重启重新生成。
+1. 复制 .env.example 为 .env（Git 已忽略）；生成**各自不同**的 MySQL root/应用密码、AUTH_SECRET、OPS_TOKEN 与 ORDER_DATA_KEY，例：openssl rand -hex 32，订单数据密钥则用 openssl rand -base64 32。保存于安全位置；不要把省略号、样例值当作真实凭据。密钥不应每次重启重新生成。身份资料可选 IDENTITY_DATA_KEY（32字节Base64），或由订单密钥域分离派生；不得在既有密文库随意切换。身份证明、历史访问记录和终态订单运输资料留存期限均按明确的运营政策配置，默认不自动删除，身份资料支持本人撤回。
 2. 若是新建空库，按需设置 BOOTSTRAP_ADMIN_STUID（4-20 位字母或数字）与强随机 BOOTSTRAP_ADMIN_PASSWORD。初始化仅在空用户库且显式配置时执行，不会创建固定管理员，也不恢复被撤销的角色。初始化完成后从配置移除这两个值；历史库必须使用已有可信管理员或按迁移说明处理。
 3. 运行：
 
