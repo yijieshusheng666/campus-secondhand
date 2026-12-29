@@ -107,24 +107,24 @@ onMounted(load)
 <template>
   <div>
     <div class="stat-row">
-      <el-card shadow="never" class="stat-card">
-        <div class="stat-value">{{ rows.length }}</div>
+      <div class="stat-card">
         <div class="stat-label">本页订单数</div>
+        <div class="stat-value">{{ rows.length }}</div>
         <div class="stat-hint">当前页模拟交易记录</div>
-      </el-card>
-      <el-card shadow="never" class="stat-card">
-        <div class="stat-value">¥{{ amount.toLocaleString() }}</div>
+      </div>
+      <div class="stat-card">
         <div class="stat-label">本页模拟订单金额</div>
+        <div class="stat-value">¥{{ amount.toLocaleString() }}</div>
         <div class="stat-hint">含未支付订单</div>
-      </el-card>
-      <el-card shadow="never" class="stat-card">
-        <div class="stat-value">{{ statusCounts['已完成'] || 0 }}</div>
+      </div>
+      <div class="stat-card">
         <div class="stat-label">已完成</div>
+        <div class="stat-value">{{ statusCounts['已完成'] || 0 }}</div>
         <div class="stat-hint">退款中 {{ statusCounts['退款中'] || 0 }} 单</div>
-      </el-card>
+      </div>
     </div>
 
-    <el-card shadow="never">
+    <div class="panel">
       <div class="toolbar">
         <el-input v-model="kw" placeholder="搜索商品名 / 买家 / 订单号" clearable style="width: 240px"
                   @keyup.enter="load" @clear="load" />
@@ -178,7 +178,7 @@ onMounted(load)
         </el-table>
       </div>
       <PageNav :page="page" :size="PAGE_SIZE" :count="rows.length" :has-next="total === null ? undefined : page * PAGE_SIZE < total" :loading="loading" @change="load" />
-    </el-card>
+    </div>
   </div>
 
     <el-dialog v-model="detailVisible" :title="`订单 #${detailRow?.id ?? ''}`" width="520px">
@@ -206,16 +206,48 @@ onMounted(load)
 </template>
 
 <style scoped>
-.stat-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
-.stat-card { flex: 1; min-width: 150px; }
-.stat-value { font-size: 26px; font-weight: 700; color: var(--ink-color); line-height: 1.2; }
-.stat-label { font-size: 13px; margin-top: 4px; color: #666; }
-.stat-hint { font-size: 11px; margin-top: 2px; color: #bbb; }
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.stat-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+}
+.stat-label { font-size: 13px; color: var(--ink-secondary); }
+.stat-value {
+  margin: 8px 0 6px;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+.stat-hint { font-size: 12px; color: var(--ink-muted); }
+.panel {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .grow { flex: 1; }
-.count { font-size: 12px; color: #999; }
+.count { font-size: 12px; color: var(--ink-muted); }
 .table-wrap { overflow-x: auto; }
 .price { color: var(--price-color); font-weight: 600; font-variant-numeric: tabular-nums; }
 .st-ico { width: 14px; height: 14px; object-fit: contain; margin-right: 5px; vertical-align: -2px; opacity: .8; }
-.mono { font-size: 12px; color: #888; font-variant-numeric: tabular-nums; }
+.mono { font-size: 12px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+
+@media (max-width: 768px) {
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat-card { padding: 14px 16px; }
+  .stat-value { font-size: 24px; }
+  .panel { padding: 14px 16px; }
+}
 </style>

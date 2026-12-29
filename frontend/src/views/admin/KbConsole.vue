@@ -242,14 +242,14 @@ onMounted(refreshAll)
     />
 
     <div class="stat-row">
-      <el-card v-for="c in statCards" :key="c.label" shadow="never" class="stat-card">
-        <div class="stat-value">{{ c.value }}</div>
+      <div v-for="c in statCards" :key="c.label" class="stat-card">
         <div class="stat-label">{{ c.label }}</div>
+        <div class="stat-value">{{ c.value }}</div>
         <div class="stat-hint">{{ c.hint }}</div>
-      </el-card>
+      </div>
     </div>
 
-    <el-card shadow="never">
+    <div class="panel">
       <el-tabs>
         <!-- 1. 知识盲区：这张表就是这套 RAG 的迭代清单 -->
         <el-tab-pane name="misses">
@@ -321,7 +321,7 @@ onMounted(refreshAll)
           <PageNav :page="entriesPage" :size="ENTRIES_SIZE" :count="entries.length" :has-next="entriesTotal === null ? undefined : entriesPage * ENTRIES_SIZE < entriesTotal" :loading="entriesLoading" @change="loadEntries" />
         </el-tab-pane>
       </el-tabs>
-    </el-card>
+    </div>
 
     <el-dialog v-model="previewVisible" :title="previewRow?.title || '知识详情'" width="620px">
       <div v-if="previewRow" class="kb-preview-meta">
@@ -388,29 +388,61 @@ onMounted(refreshAll)
 
 <style scoped>
 .kb-page { max-width: none; }
-.mb { margin-bottom: 12px; }
-.stat-row { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-.stat-card { flex: 1; min-width: 150px; }
-.stat-value { font-size: 26px; font-weight: 700; color: var(--ink-color); line-height: 1.2; }
-.stat-label { font-size: 13px; margin-top: 4px; color: #666; }
-.stat-hint { font-size: 11px; margin-top: 2px; color: #bbb; }
+.mb { margin-bottom: 16px; }
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.stat-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+}
+.stat-label { font-size: 13px; color: var(--ink-secondary); }
+.stat-value {
+  margin: 8px 0 6px;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+.stat-hint { font-size: 12px; color: var(--ink-muted); }
+.panel {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
 .bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
-.bar-hint { font-size: 12px; color: #999; }
+.bar-hint { font-size: 12px; color: var(--ink-muted); }
 .grow { flex: 1; }
-.link { font-size: 12px; color: #409eff; text-decoration: none; }
+.link { font-size: 12px; color: var(--ink-primary); text-decoration: none; }
 .kb-form { display: flex; flex-direction: column; gap: 10px; }
 .kb-shard { width: 100%; }
 .kb-advanced :deep(.el-collapse-item__header) {
-  font-size: 12px; color: #999; height: 32px; line-height: 32px;
+  font-size: 12px; color: var(--ink-muted); height: 32px; line-height: 32px;
 }
 .kb-advanced :deep(.el-collapse-item__wrap) { border-bottom: none; }
 .kb-advanced :deep(.el-collapse-item__content) { padding-bottom: 0; }
 .kb-preview-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-.kb-preview-src { font-size: 12px; color: #999; }
+.kb-preview-src { font-size: 12px; color: var(--ink-muted); }
 .kb-preview-body {
-  white-space: pre-wrap; line-height: 1.7; font-size: 13px; color: #444;
-  background: #fafbfc; border: 1px solid #eef0f3; border-radius: 8px;
+  white-space: pre-wrap; line-height: 1.7; font-size: 13px; color: var(--ink-primary);
+  background: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: 12px;
   padding: 12px 14px; max-height: 380px; overflow-y: auto;
 }
 .tab-badge :deep(.el-badge__content) { transform: translateY(-10px) translateX(100%); }
+
+@media (max-width: 768px) {
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat-card { padding: 14px 16px; }
+  .stat-value { font-size: 24px; }
+  .panel { padding: 14px 16px; }
+}
 </style>

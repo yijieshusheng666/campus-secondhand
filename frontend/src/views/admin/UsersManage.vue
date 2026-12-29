@@ -308,26 +308,26 @@ onMounted(load)
 <template>
   <div>
     <div class="stat-row">
-      <el-card shadow="never" class="stat-card">
-        <div class="stat-value">{{ stats.total }}</div>
+      <div class="stat-card">
         <div class="stat-label">当前结果</div>
-        <div class="stat-hint">当前页统计</div>
-      </el-card>
-      <el-card shadow="never" class="stat-card">
-        <div class="stat-value">{{ stats.verified }}</div>
+        <div class="stat-value">{{ stats.total }}</div>
+        <div class="stat-hint">按筛选条件统计</div>
+      </div>
+      <div class="stat-card">
         <div class="stat-label">已实名</div>
+        <div class="stat-value">{{ stats.verified }}</div>
         <div class="stat-hint">{{ stats.total ? Math.round(stats.verified / stats.total * 100) : 0 }}%</div>
-      </el-card>
-      <el-card shadow="never" class="stat-card">
-        <div class="stat-value">{{ stats.admins }}</div>
+      </div>
+      <div class="stat-card">
         <div class="stat-label">管理员</div>
+        <div class="stat-value">{{ stats.admins }}</div>
         <div class="stat-hint">role = admin</div>
-      </el-card>
-      <el-card shadow="never" class="stat-card">
-        <div class="stat-value">{{ stats.disabled }}</div>
+      </div>
+      <div class="stat-card">
         <div class="stat-label">已禁用</div>
-        <div class="stat-hint">当前页统计</div>
-      </el-card>
+        <div class="stat-value">{{ stats.disabled }}</div>
+        <div class="stat-hint">按筛选条件统计</div>
+      </div>
     </div>
 
     <el-alert type="info" show-icon :closable="false" class="mb"
@@ -335,7 +335,7 @@ onMounted(load)
       description="列表学号已脱敏；仅在确需核对待审申请时读取单人资料，访问将记录。人工核验不是校方自动认证；只记录校方核验编号，不保存原始身份材料。重置密码首次登录须改密。"
     />
 
-    <el-card shadow="never">
+    <div class="panel">
       <div class="toolbar">
         <el-input v-model="kw" placeholder="昵称模糊 / 完整学号精确" clearable style="width: 250px"
                   @keyup.enter="load" @clear="load" />
@@ -409,7 +409,7 @@ onMounted(load)
         </el-table>
       </div>
       <PageNav :page="page" :size="PAGE_SIZE" :count="rows.length" :has-next="total === null ? undefined : page * PAGE_SIZE < total" :loading="loading" @change="load" />
-    </el-card>
+    </div>
   </div>
 
     <el-dialog v-model="detailVisible" destroy-on-close :title="`用户 #${detailRow?.id ?? ''}`" width="480px">
@@ -475,26 +475,59 @@ onMounted(load)
 </template>
 
 <style scoped>
-.stat-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
-.stat-card { flex: 1; min-width: 150px; }
-.stat-value { font-size: 26px; font-weight: 700; color: var(--ink-color); line-height: 1.2; }
-.stat-label { font-size: 13px; margin-top: 4px; color: #666; }
-.stat-hint { font-size: 11px; margin-top: 2px; color: #bbb; }
-.mb { margin-bottom: 12px; }
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.stat-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+}
+.stat-label { font-size: 13px; color: var(--ink-secondary); }
+.stat-value {
+  margin: 8px 0 6px;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+.stat-hint { font-size: 12px; color: var(--ink-muted); }
+.mb { margin-bottom: 16px; }
+.panel {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .grow { flex: 1; }
-.count { font-size: 12px; color: #999; }
+.count { font-size: 12px; color: var(--ink-muted); }
 .table-wrap { overflow-x: auto; }
 .u-cell { display: flex; align-items: center; gap: 9px; }
-.u-avatar { background: #f2f3f5; flex-shrink: 0; }
-.u-name { font-size: 13px; color: var(--ink-color); font-weight: 500; }
-.u-stuid { font-size: 11px; color: #aaa; }
-.review-box { border-top: 1px solid #eee; margin-top: 14px; padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.u-avatar { background: var(--bg-surface); flex-shrink: 0; }
+.u-name { font-size: 13px; color: var(--ink-primary); font-weight: 500; }
+.u-stuid { font-size: 11px; color: var(--ink-muted); }
+.mask { font-size: 11px; color: var(--ink-muted); margin-left: 6px; }
+.review-box { border-top: 1px solid var(--border-hairline); margin-top: 14px; padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
 .review-box > .el-button { align-self: flex-start; }
 .history-scroll { max-height: 320px; overflow-y: auto; }
 .history-head { display: flex; justify-content: space-between; align-items: center; }
-.history-item { border-bottom: 1px solid #eee; padding: 10px 0; overflow-wrap: anywhere; }
+.history-item { border-bottom: 1px solid var(--border-hairline); padding: 10px 0; overflow-wrap: anywhere; }
 .history-item .muted { margin-left: 6px; }
 .history-item p { margin: 6px 0 0; font-size: 13px; }
-.muted { color: #777; font-size: 12px; line-height: 1.6; }
+.muted { color: var(--ink-secondary); font-size: 12px; line-height: 1.6; }
+
+@media (max-width: 768px) {
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat-card { padding: 14px 16px; }
+  .stat-value { font-size: 24px; }
+  .panel { padding: 14px 16px; }
+}
 </style>

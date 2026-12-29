@@ -93,7 +93,7 @@ onMounted(loadDisputes)
 </script>
 <template>
 
-    <el-card class="section-card" shadow="never" v-loading="loading">
+    <div class="section-card" v-loading="loading">
       <div class="section-header">
         <h3>待处理纠纷</h3>
         <el-tag v-if="pending.length" type="danger" size="small">{{ pending.length }} 条待裁</el-tag>
@@ -125,9 +125,9 @@ onMounted(loadDisputes)
           </el-button>
         </div>
       </div>
-    </el-card>
+    </div>
 
-    <el-card class="section-card" shadow="never">
+    <div class="section-card">
       <div class="section-header">
         <h3>已裁定</h3>
       </div>
@@ -149,26 +149,32 @@ onMounted(loadDisputes)
           裁定时间：{{ formatTime(d.handledAt) }} ｜ 处理人：{{ d.handlerName || '平台' }}
         </div>
       </div>
-    </el-card>
+    </div>
     <PageNav :page="page" :size="PAGE_SIZE" :count="Math.max(pending.length, handled.length)" :loading="loading" @change="loadDisputes" />
 </template>
 
 <style scoped>
-.section-card { margin-bottom: 16px; }
-.section-header { margin-bottom: 10px; }
-.section-header h3 { margin: 0; font-size: 15px; color: var(--ink-color); }
+.section-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+.section-header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.section-header h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink-primary); }
 .dispute-card {
-  border: 1px solid #f0f0f0;
-  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
   padding: 14px;
   margin-bottom: 12px;
 }
-.done-card { background: #fbfbfb; }
+.done-card { background: var(--bg-surface); }
 .dispute-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.dispute-goods { font-weight: 600; color: var(--ink-color); }
-.dispute-line { font-size: 12px; color: #888; margin: 6px 0; line-height: 1.7; }
-.dispute-detail { font-size: 13px; color: #555; line-height: 1.6; margin-bottom: 6px; }
-.dispute-time { font-size: 11px; color: #bbb; }
+.dispute-goods { font-weight: 600; color: var(--ink-primary); }
+.dispute-line { font-size: 12px; color: var(--ink-secondary); margin: 6px 0; line-height: 1.7; }
+.dispute-detail { font-size: 13px; color: var(--ink-secondary); line-height: 1.6; margin-bottom: 6px; }
+.dispute-time { font-size: 11px; color: var(--ink-muted); }
 .ruling-input { margin: 10px 0; }
 .dispute-actions { display: flex; gap: 10px; }
 /* 按钮里的小图标（与订单页保持一致） */
@@ -179,5 +185,9 @@ onMounted(loadDisputes)
   object-fit: cover;
   vertical-align: -3px;
   margin-right: 4px;
+}
+
+@media (max-width: 768px) {
+  .section-card { padding: 14px 16px; }
 }
 </style>

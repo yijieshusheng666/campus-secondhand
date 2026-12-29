@@ -81,7 +81,7 @@ async function onRegister() {
 
 <template>
   <div class="login-page">
-    <el-card class="login-card">
+    <div class="login-card">
       <el-tabs v-model="activeTab">
         <el-tab-pane label="用户登录" name="login">
           <el-form label-position="top" @submit.prevent="onLogin">
@@ -112,7 +112,7 @@ async function onRegister() {
           </el-form>
         </el-tab-pane>
       </el-tabs>
-    </el-card>
+    </div>
   </div>
 </template>
 
@@ -120,8 +120,21 @@ async function onRegister() {
 .login-page {
   display: flex;
   justify-content: center;
-  padding: 60px 0;
+  padding: 48px 0;
 }
-.login-card { width: 100%; max-width: 400px; }
+.login-card {
+  width: 100%;
+  max-width: 400px;
+  box-sizing: border-box;
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 24px 28px 28px;
+}
 .submit-btn { width: 100%; margin-top: 8px; }
+
+@media (max-width: 768px) {
+  .login-page { padding: 20px 0; }
+  .login-card { padding: 18px 16px 20px; }
+}
 </style>

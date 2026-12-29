@@ -142,12 +142,18 @@ onMounted(() => {
 
 <template>
   <div class="wanted-page">
-    <SectionTabs active="mine" />
+    <header class="page-head page-head--row">
+      <div>
+        <h1 class="page-head__title">我要求购</h1>
+        <p class="page-head__sub">写下你想要的东西，系统会拿它去比对站上全部商品</p>
+      </div>
+      <SectionTabs active="mine" />
+    </header>
 
     <!-- 发布求购 -->
-    <el-card class="post-card" shadow="never">
-      <h2 class="post-title">我要求购</h2>
-      <p class="post-sub">写下你想要的东西，系统会拿它去比对站上全部商品，把能买的挑出来。</p>
+    <div class="post-card">
+      <h2 class="post-title">发布求购</h2>
+      <p class="post-sub">系统会拿它去比对站上全部商品，把能买的挑出来。</p>
       <div class="form-row">
         <el-input v-model="form.title" maxlength="40" show-word-limit
           placeholder="想求购什么，例如：能降噪的耳机" />
@@ -173,7 +179,7 @@ onMounted(() => {
           {{ justMeta.semanticCount }} 件），其中 <b>{{ justMatched.length }}</b> 件在售且满足分类/预算
         </div>
         <div v-if="justMatched.length" class="goods-grid">
-          <div v-for="g in justMatched" :key="g.id" class="goods-card">
+          <div v-for="g in justMatched" :key="g.id" class="match-card">
             <img v-img-fallback loading="lazy" :src="g.images?.[0]?.imageUrl" alt="宝贝">
             <div class="gc-title">{{ g.title }}</div>
             <div class="gc-price">¥{{ g.price }}</div>
@@ -182,10 +188,10 @@ onMounted(() => {
           </div>
         </div>
       </div>
-    </el-card>
+    </div>
 
     <!-- 我的求购 -->
-    <el-card v-if="myList.length" class="section-card" shadow="never">
+    <div v-if="myList.length" class="section-card">
       <div class="section-header"><h3>我的求购</h3></div>
       <div v-for="w in myList" :key="w.id" class="wanted-item">
         <div class="wanted-head">
@@ -208,7 +214,7 @@ onMounted(() => {
         </div>
         <div v-if="matches[w.id]" class="goods-grid">
           <el-empty v-if="matches[w.id].length === 0" description="暂无匹配且在售的宝贝" :image-size="60" />
-          <div v-for="g in matches[w.id]" :key="g.id" class="goods-card">
+          <div v-for="g in matches[w.id]" :key="g.id" class="match-card">
             <img v-img-fallback loading="lazy" :src="g.images?.[0]?.imageUrl" alt="宝贝">
             <div class="gc-title">{{ g.title }}</div>
             <div class="gc-price">¥{{ g.price }}</div>
@@ -219,47 +225,62 @@ onMounted(() => {
           </div>
         </div>
       </div>
-    </el-card>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .wanted-page { max-width: 900px; margin: 0 auto; }
-.post-card { margin-bottom: 16px; }
-.post-title { margin: 0 0 6px; font-size: 18px; color: var(--ink-color); }
-.post-sub { margin: 0 0 14px; font-size: 12px; color: #999; }
+
+.page-head--row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.post-card,
+.section-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+.post-title { margin: 0 0 6px; font-size: 16px; font-weight: 600; color: var(--ink-primary); }
+.post-sub { margin: 0 0 14px; font-size: 13px; color: var(--ink-secondary); }
 .form-row { display: flex; gap: 10px; margin-bottom: 10px; }
 .form-row :deep(.el-input) { flex: 1; }
-.section-card { margin-bottom: 16px; }
 .section-header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
-.section-header h3 { margin: 0; font-size: 15px; color: var(--ink-color); }
-.section-hint { font-size: 12px; color: #bbb; }
+.section-header h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink-primary); }
+.section-hint { font-size: 12px; color: var(--ink-muted); }
 .matched-box {
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px dashed #eee;
+  border-top: 1px dashed var(--border-hairline);
 }
-.matched-head { font-size: 13px; color: #1a5fb4; margin-bottom: 10px; }
+.matched-head { font-size: 13px; color: var(--ink-primary); margin-bottom: 10px; }
 .wanted-item {
-  border: 1px solid #f0f0f0;
-  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
   padding: 12px 14px;
   margin-bottom: 12px;
 }
 .wanted-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.wanted-title { font-weight: 600; color: var(--ink-color); }
-.wanted-meta { font-size: 12px; color: #999; margin: 6px 0; }
-.wanted-desc { font-size: 13px; color: #666; line-height: 1.6; margin-bottom: 8px; }
+.wanted-title { font-weight: 600; color: var(--ink-primary); }
+.wanted-meta { font-size: 12px; color: var(--ink-muted); margin: 6px 0; }
+.wanted-desc { font-size: 13px; color: var(--ink-secondary); line-height: 1.6; margin-bottom: 8px; }
 .wanted-actions { display: flex; gap: 8px; }
 .goods-grid { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
-.goods-card {
+.match-card {
   width: 150px;
-  border: 1px solid #f0f0f0;
-  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
   padding: 8px;
   text-align: center;
 }
-.goods-card > img { width: 100%; height: 96px; object-fit: cover; border-radius: 6px; margin-bottom: 6px; }
+.match-card > img { width: 100%; height: 96px; object-fit: cover; border-radius: 8px; margin-bottom: 6px; }
 .gc-title {
   font-size: 12px;
   font-weight: 600;
@@ -267,19 +288,20 @@ onMounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}.gc-price { color: var(--price-color); font-weight: bold; margin-bottom: 6px; }
+}
+.gc-price { color: var(--price-color); font-weight: bold; margin-bottom: 6px; }
 .match-meta {
   margin-top: 12px;
   font-size: 12px;
-  color: #1a5fb4;
-  background: #e8f3ff;
-  border-radius: 8px;
+  color: var(--ink-secondary);
+  background: var(--bg-surface);
+  border-radius: 10px;
   padding: 6px 10px;
 }
 .gc-reason {
   font-size: 11px;
-  color: #1a5fb4;
-  background: #f2f7ff;
+  color: var(--ink-secondary);
+  background: var(--bg-surface);
   border-radius: 6px;
   padding: 3px 6px;
   margin-bottom: 6px;
@@ -291,6 +313,9 @@ onMounted(() => {
    移动端适配（≤768px）
    ============================================================ */
 @media (max-width: 768px) {
+  .post-card,
+  .section-card { padding: 14px 16px; }
+
   /* 预算行是「分类 select(160px) + 预算 input(180px)」，加起来 350px，
      比卡片内可用宽度还宽 —— 实测 input 被挤到只剩 100px，
      占位文字「预算上限（选填）」只显示出一半。改成一行一个。 */
@@ -306,8 +331,8 @@ onMounted(() => {
   }
 
   /* 匹配结果卡片：桌面固定 150px，手机上按两列铺满 */
-  .goods-card { width: calc(50% - 6px); }
-  .goods-card > img { height: auto; aspect-ratio: 4 / 3; }
+  .match-card { width: calc(50% - 6px); }
+  .match-card > img { height: auto; aspect-ratio: 4 / 3; }
 
   /* 求购条目的标题行 + 操作按钮在窄屏上会挤，允许换行 */
   .wanted-head { flex-wrap: wrap; }

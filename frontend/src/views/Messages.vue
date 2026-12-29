@@ -295,7 +295,6 @@ onUnmounted(() => {
   if (timer) clearInterval(timer)
 })
 </script>
-
 <template>
   <div class="msg-page">
     <div v-if="!user" class="empty-wrap">
@@ -307,13 +306,19 @@ onUnmounted(() => {
     <div v-else class="msg-layout" :class="{ 'has-active': !!active }">
       <!-- 会话列表 -->
       <aside class="conv-list">
-        <div class="conv-head">我的消息</div>
+        <div class="conv-head">消息</div>
         <el-empty v-if="conversations.length === 0" description="还没有会话" :image-size="56" />
         <div v-for="c in conversations" :key="c.goodsId + '-' + c.peerId" class="conv-item"
           :class="{ active: isActive(c) }" @click="openConversation(c)">
-          <div class="conv-title">{{ c.goodsTitle || '（商品信息缺失）' }}</div>
-          <div class="conv-sub">{{ c.peerName }}：{{ c.lastContent }}</div>
-          <div class="conv-time">{{ formatTime(c.lastTime, 'short') }}</div>
+          <span class="conv-avatar">{{ (c.peerName || '?').charAt(0) }}</span>
+          <div class="conv-main">
+            <div class="conv-top">
+              <span class="conv-name">{{ c.peerName || '对方' }}</span>
+              <span class="conv-time">{{ formatTime(c.lastTime, 'short') }}</span>
+            </div>
+            <div class="conv-sub">{{ c.lastContent }}</div>
+            <div class="conv-goods">{{ c.goodsTitle || '（商品信息缺失）' }}</div>
+          </div>
         </div>
         <PageNav :page="convPage" :size="CONV_SIZE" :count="conversations.length" @change="loadConversations" />
       </aside>
@@ -325,25 +330,28 @@ onUnmounted(() => {
             <div class="chat-head-main">
               <!-- 只在小屏显示：桌面两栏并排，不需要返回 -->
               <button type="button" class="chat-back" @click="backToList">‹ 会话列表</button>
-              <div class="chat-peer">与「{{ active.peerName || '对方' }}」沟通中</div>
-              <!-- 点卡片直接回首页看这件宝贝的详情 -->
-              <div class="chat-goods-card" :class="{ empty: !active.goodsId }" @click="goGoods">
-                <img  loading="lazy" v-if="activeGoods?.images?.length" class="cg-img" :src="activeGoods.images[0].imageUrl" alt="宝贝">
-                <div v-else class="cg-img cg-img-empty">🎁</div>
-                <div class="cg-body">
-                  <div class="cg-title">{{ active.goodsTitle || '（商品信息缺失）' }}</div>
-                  <div class="cg-sub">
-                    <span v-if="activeGoods" class="cg-price">¥{{ activeGoods.price }}</span>
-                    <span v-if="activeGoods && !activeGoods.status" class="cg-price">—</span>
-                    <span class="cg-link">查看宝贝详情 ›</span>
-                  </div>
-                </div>
+              <div class="chat-peer">
+                <span class="conv-avatar is-lg">{{ (active.peerName || '?').charAt(0) }}</span>
+                <span class="chat-peer-name">{{ active.peerName || '对方' }}</span>
               </div>
             </div>
             <div class="chat-actions">
-              <el-button size="small" round @click="doSummarize">AI 摘要</el-button>
-              <el-button size="small" round type="primary" plain @click="doNegotiate">帮我砍价</el-button>
+              <el-button size="small" @click="doSummarize">AI 摘要</el-button>
+              <el-button size="small" @click="doNegotiate">帮我砍价</el-button>
             </div>
+          </div>
+
+          <!-- 点整条回首页看这件宝贝的详情 -->
+          <div class="chat-goods-card" :class="{ empty: !active.goodsId }" @click="goGoods">
+            <img loading="lazy" v-if="activeGoods?.images?.length" class="cg-img" :src="activeGoods.images[0].imageUrl" alt="宝贝">
+            <div v-else class="cg-img cg-img-empty">🎁</div>
+            <div class="cg-body">
+              <div class="cg-title">{{ active.goodsTitle || '（商品信息缺失）' }}</div>
+              <div class="cg-sub">
+                <span v-if="activeGoods" class="cg-price">¥{{ activeGoods.price }}</span>
+              </div>
+            </div>
+            <span v-if="active.goodsId" class="cg-buy">去下单</span>
           </div>
 
           <div class="chat-body" ref="bodyRef" v-loading="loading">
@@ -354,6 +362,8 @@ onUnmounted(() => {
               <div class="msg-time">{{ formatTime(m.createdAt, 'short') }} · #{{ m.id }}</div>
             </div>
           </div>
+
+          <div class="chat-tip">推荐在校内公共区域当面验货交易</div>
 
           <div class="chat-input">
             <el-input v-model="input" maxlength="1000" placeholder="问一问成色、能不能便宜点…" @keyup.enter="sendMessage" />
@@ -369,7 +379,7 @@ onUnmounted(() => {
 
     <!-- A5 助手结果：对话摘要 / 议价话术 -->
     <el-dialog v-model="assistVisible" :title="assistType === 'summary' ? '对话摘要' : '议价话术'"
-      width="520px" round>
+      width="520px">
       <div v-loading="assistLoading" class="assist-body">
         <template v-if="assistType === 'summary'">
           <p class="assist-summary">{{ assistSummary }}</p>
@@ -382,7 +392,7 @@ onUnmounted(() => {
           <div v-for="(s, i) in assistScripts" :key="i" class="script-item">
             <div class="script-label">{{ s.label }}</div>
             <div class="script-text">{{ s.text }}</div>
-            <el-button size="small" round @click="copyText(s.text)">复制</el-button>
+            <el-button size="small" @click="copyText(s.text)">复制</el-button>
           </div>
         </template>
       </div>
@@ -395,75 +405,107 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.msg-page { max-width: 1000px; margin: 0 auto; }
-.empty-wrap { background: #fff; border-radius: 12px; padding: 40px; }
+.msg-page { max-width: 1060px; margin: 0 auto; }
+.empty-wrap { background: #fff; border-radius: var(--radius-card); padding: 40px; }
 
 .msg-layout {
   display: flex;
-  gap: 16px;
-  height: calc(100vh - 140px);
-  min-height: 420px;
+  height: calc(100vh - 180px);
+  min-height: 460px;
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  overflow: hidden;
 }
 
-/* 会话列表 */
+/* ---------- 会话列表 ---------- */
 .conv-list {
-  width: 280px;
+  width: 300px;
   flex-shrink: 0;
-  background: #fff;
-  border-radius: 12px;
   overflow-y: auto;
-  border: 1px solid #f0f0f0;
+  border-right: 1px solid var(--border-hairline);
 }
 .conv-head {
-  padding: 14px 16px;
-  font-weight: bold;
-  font-size: 15px;
-  border-bottom: 1px solid #f0f0f0;
+  padding: 20px 20px 12px;
+  font-weight: 700;
+  font-size: 18px;
+  color: var(--ink-primary);
   position: sticky;
   top: 0;
-  background: #fff;
-  color: var(--ink-color);
+  background: #ffffff;
+  z-index: 1;
 }
 .conv-item {
-  padding: 12px 14px;
-  border-bottom: 1px solid #f7f7f7;
+  position: relative;
+  display: flex;
+  gap: 12px;
+  padding: 14px 20px;
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background-color 180ms ease;
 }
-.conv-item:hover { background: #fffbea; }
-.conv-item.active { background: #fff3c2; }
-.conv-title {
+.conv-item:hover { background: var(--bg-surface); }
+.conv-item.active { background: var(--bg-surface); }
+.conv-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--ink-primary);
+}
+.conv-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 15px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.conv-avatar.is-lg { width: 34px; height: 34px; font-size: 13px; }
+.conv-main { min-width: 0; flex: 1; }
+.conv-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.conv-name {
   font-size: 14px;
   font-weight: 600;
-  color: #222;
+  color: var(--ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-bottom: 4px;
 }
+.conv-time { font-size: 12px; color: var(--ink-muted); flex-shrink: 0; }
 .conv-sub {
-  font-size: 12px;
-  color: #888;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.conv-time { font-size: 11px; color: #bbb; margin-top: 4px; }
+.conv-goods {
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
-/* 聊天窗口 */
+/* ---------- 聊天窗口 ---------- */
 .chat-area {
   flex: 1;
-  background: #fff;
-  border-radius: 12px;
-  border: 1px solid #f0f0f0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 .chat-head {
-  padding: 14px 18px;
-  border-bottom: 1px solid #f0f0f0;
-  background: linear-gradient(135deg, #fff8e0, #ffffff);
+  padding: 16px 20px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -471,91 +513,101 @@ onUnmounted(() => {
 }
 .chat-head-main { min-width: 0; }
 .chat-actions { flex-shrink: 0; display: flex; gap: 8px; }
-.chat-peer { font-weight: bold; font-size: 15px; color: var(--ink-color); }
+.chat-peer { display: flex; align-items: center; gap: 10px; }
+.chat-peer-name { font-weight: 600; font-size: 15px; color: var(--ink-primary); }
 
-/* A5 助手结果面板 */
-.assist-body { min-height: 60px; }
-.assist-summary { font-size: 14px; line-height: 1.7; color: var(--ink-color); margin: 0 0 10px; }
-.assist-points { margin: 0; padding-left: 18px; font-size: 13px; color: #666; line-height: 1.9; }
-.assist-tip { font-size: 12px; color: #999; margin-bottom: 10px; }
-.script-item {
-  position: relative;
-  padding: 10px 12px;
-  border: 1px solid #f0f0f0;
-  border-radius: 10px;
-  margin-bottom: 10px;
-  background: #fbfbfb;
-}
-.script-label { font-size: 12px; font-weight: 600; color: #8a6100; margin-bottom: 4px; }
-.script-text { font-size: 13px; line-height: 1.6; color: #444; margin-bottom: 8px; }
-.assist-mode { font-size: 12px; color: #bbb; margin-right: 10px; }
-/* 会话头部：可点击的宝贝卡片 */
+/* 会话顶部的宝贝条：点整条回首页看详情 */
 .chat-goods-card {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 8px;
-  padding: 6px 10px 6px 6px;
-  background: #fff;
-  border: 1px solid #f0e2b0;
-  border-radius: 10px;
-  max-width: 340px;
+  gap: 12px;
+  margin: 0 20px;
+  padding: 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: border-color 180ms ease;
 }
-.chat-goods-card:hover { border-color: #ffd21e; box-shadow: 0 2px 8px rgba(255, 210, 30, 0.3); }
+.chat-goods-card:hover { border-color: var(--ink-primary); }
 .chat-goods-card.empty { cursor: default; opacity: 0.6; }
-.cg-img { width: 42px; height: 42px; border-radius: 8px; object-fit: cover; flex-shrink: 0; }
+.cg-img {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+}
 .cg-img-empty {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #f7f8fa;
   font-size: 18px;
 }
-.cg-body { min-width: 0; }
+.cg-body { min-width: 0; flex: 1; }
 .cg-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--ink-color);
+  color: var(--ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cg-sub { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
-.cg-price { font-size: 13px; font-weight: bold; color: var(--price-color); }
-.cg-link { font-size: 12px; color: #1a5fb4; }
+.cg-price {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--price-color);
+  font-variant-numeric: tabular-nums;
+}
+.cg-buy {
+  flex-shrink: 0;
+  background: var(--ink-primary);
+  color: #ffffff;
+  border-radius: var(--radius-pill);
+  padding: 7px 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .chat-body {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 18px;
-  background: #f7f8fa;
+  padding: 20px;
 }
-.msg-row { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 14px; }
+.msg-row { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 16px; }
 .msg-row.mine { align-items: flex-end; }
 .msg-bubble {
   max-width: 72%;
-  padding: 9px 14px;
-  border-radius: 12px;
-  background: #fff;
-  border: 1px solid #e8e8e8;
+  padding: 10px 15px;
+  border-radius: 18px;
+  background: var(--bg-surface);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.65;
+  color: var(--ink-primary);
   word-break: break-word;
 }
 .msg-row.mine .msg-bubble {
-  background: #ffd21e;
-  color: var(--ink-color);
-  border: none;
+  background: var(--ink-primary);
+  color: #ffffff;
   font-weight: 500;
 }
-.msg-time { font-size: 11px; color: #bbb; margin-top: 4px; }
+.msg-time { font-size: 11px; color: var(--ink-muted); margin-top: 4px; }
+
+.chat-tip {
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink-muted);
+  padding: 0 20px 10px;
+}
+
 .chat-input {
   display: flex;
   gap: 10px;
-  padding: 12px 16px;
-  border-top: 1px solid #f0f0f0;
+  padding: 12px 20px 18px;
+  border-top: 1px solid var(--border-hairline);
 }
+.chat-input :deep(.el-input__wrapper) { border-radius: var(--radius-pill); }
 .chat-placeholder {
   flex: 1;
   display: flex;
@@ -563,27 +615,42 @@ onUnmounted(() => {
   justify-content: center;
 }
 
+/* A5 助手结果面板 */
+.assist-body { min-height: 60px; }
+.assist-summary { font-size: 14px; line-height: 1.7; color: var(--ink-primary); margin: 0 0 10px; }
+.assist-points { margin: 0; padding-left: 18px; font-size: 13px; color: var(--ink-secondary); line-height: 1.9; }
+.assist-tip { font-size: 12px; color: var(--ink-secondary); margin-bottom: 10px; }
+.script-item {
+  padding: 12px 14px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  margin-bottom: 10px;
+}
+.script-label { font-size: 12px; font-weight: 600; color: var(--ink-secondary); margin-bottom: 4px; }
+.script-text { font-size: 13px; line-height: 1.6; color: var(--ink-primary); margin-bottom: 8px; }
+.assist-mode { font-size: 12px; color: var(--ink-muted); margin-right: 10px; }
+
 /* 返回按钮：桌面不显示（两栏并排，不存在"返回"这个概念） */
 .chat-back { display: none; }
 
 /* ============================================================
    移动端适配（≤768px）
-   桌面是「左会话列表 280px + 右聊天窗」两栏并排。
+   桌面是「左会话列表 300px + 右聊天窗」两栏并排。
    手机上两栏各占一半都放不下一句话，所以改成**主从切换**：
    没选会话时只显示列表，选了之后只显示聊天窗，用「‹ 会话列表」返回。
    ============================================================ */
 @media (max-width: 768px) {
   .msg-layout {
-    /* 140px 是按桌面单行头部算的；手机头部是两行、高度不固定，
+    /* 180px 是按桌面单行头部算的；手机头部是两行、高度不固定，
        用 dvh 让聊天区自动吃满剩余高度（地址栏收起/展开时也不会跳动） */
     height: calc(100dvh - 132px);
     min-height: 380px;
-    gap: 0;
+    border-radius: 12px;
   }
 
   .conv-list {
     width: 100%;
-    border-radius: 12px;
+    border-right: none;
   }
 
   /* 主从切换的两个方向 */
@@ -594,37 +661,36 @@ onUnmounted(() => {
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    margin: 0 0 6px -4px;
+    margin: 0 0 8px -4px;
     padding: 2px 6px;
     border: none;
     background: transparent;
-    color: #1a5fb4;
+    color: var(--ink-secondary);
     font-size: 13px;
     font-family: inherit;
     cursor: pointer;
   }
 
-  /* 头部：标题 + 两个 AI 按钮在 375px 上会挤成两行并顶出宝贝卡片，
+  /* 头部：标题 + 两个 AI 按钮在 375px 上会挤成两行并顶出宝贝条，
      让操作区换到下一行、右对齐 */
   .chat-head {
-    padding: 10px 12px;
+    padding: 12px 14px 10px;
     flex-wrap: wrap;
     gap: 8px;
   }
   .chat-head-main { flex: 1 1 100%; }
   .chat-actions { flex: 1 1 100%; justify-content: flex-end; }
-  .chat-peer { font-size: 14px; }
-  .chat-goods-card { max-width: 100%; }
+  .chat-goods-card { margin: 0 14px; }
 
-  .chat-body { padding: 12px; }
+  .chat-body { padding: 14px; }
   /* 气泡占宽从 72% 放到 82%：手机上一句话本来就短，太窄会折成三段 */
   .msg-bubble { max-width: 82%; font-size: 14px; }
-  .chat-input { padding: 8px 10px; gap: 8px; }
-  .chat-input .el-button { flex: 0 0 auto; }
+  .chat-input { padding: 10px 14px 14px; gap: 8px; }
+  .chat-input :deep(.el-button) { flex: 0 0 auto; }
 
   /* 会话列表项：加大点击高度，手指点得准 */
-  .conv-item { padding: 12px; }
-  .conv-head { padding: 12px 14px; font-size: 14px; }
+  .conv-item { padding: 12px 14px; }
+  .conv-head { padding: 14px 14px 10px; font-size: 16px; }
 }
 
 @media (max-width: 480px) {

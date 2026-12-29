@@ -495,8 +495,8 @@ onUnmounted(() => {
 <template>
   <div class="chat-panel">
     <div class="panel-header">
-      <img class="bot-avatar" src="/images/icons/bot.svg" alt="客服">
-      <div>
+      <span class="bot-avatar" aria-hidden="true">✦</span>
+      <div class="bot-meta">
         <div class="bot-name">校园小助手</div>
         <div class="bot-status">
           {{ aiOnline === null ? "检测服务状态…" : aiOnline ? (aiMode === "tfidf" ? "可用 · 词项匹配检索" : aiMode === "vector" ? "可用 · 语义检索" : "AI 服务可用") : "服务暂不可用" }}
@@ -521,13 +521,12 @@ onUnmounted(() => {
 
     <div ref="chatBodyRef" class="chat-body" @scroll.passive="onBodyScroll">
       <div v-for="(msg, idx) in messages" :key="idx" class="message" :class="msg.type">
-        <img
+        <span
           v-if="msg.type === 'ai'"
           class="msg-avatar"
           :class="{ 'is-thinking': msg.streaming && !msg.text }"
-          src="/images/icons/bot.svg"
-          alt="AI"
-        >
+          aria-hidden="true"
+        >✦</span>
         <div class="bubble-wrap">
           <div
             class="message-content"
@@ -566,9 +565,12 @@ onUnmounted(() => {
           <div v-if="msg.goods && msg.goods.length" class="goods-cards">
             <div v-for="g in msg.goods" :key="g.id" class="goods-card" @click="viewGoods(g)">
               <img :src="g.images?.[0]?.imageUrl" alt="宝贝">
-              <div class="goods-card-title">{{ g.title }}</div>
-              <div class="goods-card-price">¥{{ g.price }}</div>
-              <div class="goods-card-btn">去看看</div>
+              <div class="goods-card-main">
+                <div class="goods-card-title">{{ g.title }}</div>
+                <div class="goods-card-price">¥{{ g.price }}</div>
+                <div class="goods-card-meta">{{ g.category }}</div>
+              </div>
+              <span class="goods-card-btn">查看详情</span>
             </div>
           </div>
         </div>
@@ -601,50 +603,77 @@ onUnmounted(() => {
         placeholder="输入你的问题或想要的宝贝…"
         @keyup.enter="sendMessage"
       />
-      <el-button v-if="streaming" type="danger" @click="stopStreaming">停止</el-button>
-      <el-button v-else type="primary" @click="sendMessage">发送</el-button>
+      <el-button v-if="streaming" class="send-btn is-stop" aria-label="停止生成" @click="stopStreaming">■</el-button>
+      <el-button v-else type="primary" class="send-btn" aria-label="发送" @click="sendMessage">↑</el-button>
     </div>
   </div>
 </template>
+
 
 <style scoped>
 .chat-panel {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #fff;
+  background: #ffffff;
 }
+
+/* ---------- 头部 ---------- */
 .panel-header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 14px 16px;
-  border-bottom: 1px solid #f0f0f0;
-  background: linear-gradient(135deg, #fff8e0, #ffffff);
+  gap: 12px;
+  padding: 16px 18px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: #ffffff;
 }
-.bot-avatar { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; }
-.bot-name { font-weight: bold; font-size: 15px; }
-.bot-status { font-size: 12px; color: #999; display: flex; align-items: center; gap: 6px; }
+.bot-avatar {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--ink-primary);
+  color: #ffffff;
+  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.bot-meta { min-width: 0; }
+.bot-name { font-weight: 600; font-size: 15px; color: var(--ink-primary); }
+.bot-status {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+}
 .stream-badge {
+  flex-shrink: 0;
   font-size: 10px;
-  color: #2e7d32;
-  background: #e8f5e9;
-  border-radius: 8px;
-  padding: 1px 6px;
+  color: var(--ink-secondary);
+  background: var(--bg-surface);
+  border-radius: var(--radius-pill);
+  padding: 1px 7px;
 }
 .header-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.clear-btn { color: var(--ink-secondary); }
 .close-btn {
-  width: 26px;
-  height: 26px;
-  line-height: 24px;
+  width: 28px;
+  height: 28px;
+  line-height: 26px;
   text-align: center;
-  font-size: 20px;
-  color: #999;
+  font-size: 18px;
+  color: var(--ink-secondary);
   border-radius: 50%;
   cursor: pointer;
   user-select: none;
+  transition: background-color 180ms ease, color 180ms ease;
 }
-.close-btn:hover { background: #f2f2f2; color: #333; }
+.close-btn:hover { background: var(--bg-surface); color: var(--ink-primary); }
 .ai-offline-reason {
   max-width: 320px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; opacity: .75; cursor: help;
@@ -652,70 +681,87 @@ onUnmounted(() => {
 
 .ai-offline-bar {
   display: flex; align-items: center; gap: 6px;
-  padding: 5px 16px;
-  background: #fff4d6; border-bottom: 1px solid #ffe4a3;
-  font-size: 12px; color: #8a6100;
+  padding: 6px 18px;
+  background: var(--bg-surface); border-bottom: 1px solid var(--border-hairline);
+  font-size: 12px; color: var(--ink-secondary);
 }
 
+/* ---------- 消息区 ---------- */
 .chat-body {
   flex: 1;
   overflow-y: auto;
-  padding: 16px;
-  background: #f7f8fa;
+  padding: 18px;
+  background: #ffffff;
 }
 /* 「回到底部」浮动按钮：贴在消息区右下角，不随内容滚动 */
 .jump-latest {
   align-self: center;
-  margin: -6px 16px 4px;
+  margin: -6px 18px 4px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 12px;
+  padding: 5px 14px;
   border: none;
-  border-radius: 14px;
-  background: #23201a;
-  color: #ffd21e;
+  border-radius: var(--radius-pill);
+  background: var(--ink-primary);
+  color: #ffffff;
   font-size: 12px;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--shadow-float);
 }
 .jump-latest i { font-style: normal; animation: jump-hint 1.2s ease-in-out infinite; }
-.jump-latest:hover { background: #35302a; }
+.jump-latest:hover { background: #27272a; }
 @keyframes jump-hint {
   0%, 100% { transform: translateY(0); }
   50%      { transform: translateY(2px); }
 }
-.message { display: flex; gap: 10px; margin-bottom: 16px; }
+
+.message { display: flex; gap: 10px; margin-bottom: 18px; }
 .message.user { flex-direction: row-reverse; }
-.msg-avatar { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
-.bubble-wrap { max-width: 78%; }
+.msg-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+}
+.message.ai .msg-avatar {
+  background: var(--ink-primary);
+  color: #ffffff;
+}
+.msg-avatar.user-avatar {
+  object-fit: cover;
+  background: var(--bg-surface);
+}
+.bubble-wrap { max-width: 80%; min-width: 0; }
 .message-content {
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: #fff;
-  border: 1px solid #e8e8e8;
+  padding: 11px 15px;
+  border-radius: 18px;
+  background: var(--bg-surface);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.65;
+  color: var(--ink-primary);
   word-break: break-word;
 }
-/* 拒答态：灰底 + 左边框，和正常回答视觉上区分开 */
+/* 拒答态：浅一档灰底，和正常回答视觉上区分开 */
 .message-content.is-refused {
   background: #fafafa;
-  border-left: 3px solid #bbb;
-  color: #555;
+  color: var(--ink-secondary);
 }
 .msg-text { white-space: pre-wrap; }
-/* 流式光标 */
 /* 生成中可点击「跳过」：手型 + 极淡悬停，不破坏气泡观感 */
 .message-content.is-skippable { cursor: pointer; }
-.message-content.is-skippable:hover { background: rgba(0, 0, 0, 0.012); }
+.message-content.is-skippable:hover { background: var(--bg-hover); }
 
 /* ---------- 思考中：跳动点 + 骨架 + 头像呼吸 ---------- */
 .thinking-bubble { padding: 2px 0; }
 .thinking-dots { display: inline-flex; gap: 4px; vertical-align: middle; }
 .thinking-dots span {
   width: 6px; height: 6px; border-radius: 50%;
-  background: #f0b429;
+  background: var(--ink-muted);
   animation: dot-bounce 1.2s ease-in-out infinite;
 }
 .thinking-dots span:nth-child(2) { animation-delay: .15s; }
@@ -725,7 +771,7 @@ onUnmounted(() => {
   30%           { transform: translateY(-5px); opacity: 1; }
 }
 .thinking-text {
-  margin-left: 8px; font-size: 12px; color: #9aa4b8;
+  margin-left: 8px; font-size: 12px; color: var(--ink-secondary);
   animation: text-pulse 1.6s ease-in-out infinite;
 }
 @keyframes text-pulse { 0%,100% { opacity: .6; } 50% { opacity: 1; } }
@@ -733,7 +779,7 @@ onUnmounted(() => {
 .skeleton-lines { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
 .skeleton-lines i {
   height: 8px; border-radius: 4px;
-  background: linear-gradient(90deg, #eef1f6 25%, #f7f9fc 50%, #eef1f6 75%);
+  background: linear-gradient(90deg, #ececf0 25%, #f6f6f8 50%, #ececf0 75%);
   background-size: 200% 100%;
   animation: skeleton-shimmer 1.4s ease-in-out infinite;
 }
@@ -753,92 +799,147 @@ onUnmounted(() => {
   display: inline-block;
   width: 2px;
   height: 14px;
-  background: #ffd21e;
+  background: var(--ink-primary);
   vertical-align: text-bottom;
   margin-left: 2px;
   animation: blink 0.9s steps(2, start) infinite;
 }
 @keyframes blink { 50% { opacity: 0; } }
-.message.user .message-content { background: #ffd21e; color: #23201a; border: none; font-weight: 500; }
+
+/* 我发的气泡：曜石黑 + 白字 */
+.message.user .message-content {
+  background: var(--ink-primary);
+  color: #ffffff;
+  font-weight: 500;
+}
 .mode-tag {
   display: inline-block;
   margin-left: 6px;
-  padding: 1px 6px;
+  padding: 1px 7px;
   font-size: 11px;
-  color: #8a6100;
-  background: #fff3c2;
-  border-radius: 8px;
+  color: var(--ink-secondary);
+  background: #ffffff;
+  border-radius: var(--radius-pill);
   vertical-align: middle;
 }
 .refuse-tag {
   display: inline-block;
   margin-left: 6px;
-  padding: 1px 6px;
+  padding: 1px 7px;
   font-size: 11px;
-  color: #666;
-  background: #eee;
-  border-radius: 8px;
+  color: var(--ink-secondary);
+  background: #ffffff;
+  border-radius: var(--radius-pill);
   vertical-align: middle;
 }
 .hint-box {
   margin-top: 8px;
-  padding: 8px 10px;
+  padding: 9px 12px;
   font-size: 12px;
   line-height: 1.6;
-  color: #555;
-  background: #f6f8ff;
-  border: 1px solid #dde5ff;
-  border-radius: 10px;
+  color: var(--ink-secondary);
+  background: var(--bg-surface);
+  border-radius: 12px;
 }
-.goods-cards { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+
+/* ---------- 回答里的商品卡 ---------- */
+.goods-cards { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
 .goods-card {
-  background: #fff;
-  border: 1px solid #e8e8e8;
-  border-radius: 10px;
-  padding: 8px;
-  width: 140px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 10px;
   cursor: pointer;
-  transition: all 0.3s;
+  transition: border-color 180ms ease, box-shadow 200ms ease;
 }
-.goods-card:hover { border-color: #ffd21e; box-shadow: 0 2px 10px rgba(255, 210, 30, 0.35); }
-.goods-card > img { width: 100%; height: 96px; object-fit: cover; border-radius: 6px; margin-bottom: 6px; }
+.goods-card:hover {
+  border-color: var(--ink-primary);
+  box-shadow: var(--shadow-search);
+}
+.goods-card > img {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 10px;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+}
+.goods-card-main { min-width: 0; flex: 1; }
 .goods-card-title {
   font-size: 13px;
-  font-weight: bold;
-  margin-bottom: 4px;
+  font-weight: 600;
+  color: var(--ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.goods-card-price { color: var(--price-color); font-size: 15px; font-weight: bold; }
+.goods-card-price {
+  color: var(--price-color);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+.goods-card-meta {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .goods-card-btn {
-  text-align: center;
-  background: #ffd21e;
-  color: #23201a;
-  border-radius: 14px;
-  padding: 5px 0;
-  margin-top: 6px;
+  flex-shrink: 0;
+  background: var(--ink-primary);
+  color: #ffffff;
+  border-radius: var(--radius-pill);
+  padding: 6px 12px;
   font-size: 12px;
   font-weight: 600;
 }
+
+/* ---------- 追问建议 ---------- */
 .quick-row {
   display: flex;
   gap: 8px;
-  padding: 10px 16px 0;
+  padding: 10px 18px 0;
   flex-wrap: wrap;
 }
 .quick-chip {
   font-size: 12px;
-  color: #8a6100;
-  background: #fff3c2;
-  border-radius: 12px;
-  padding: 4px 12px;
+  color: var(--ink-primary);
+  background: #ffffff;
+  border: 1px solid #e4e4e7;
+  border-radius: var(--radius-pill);
+  padding: 5px 12px;
   cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease;
 }
-.quick-chip:hover { background: #ffe89a; }
+.quick-chip:hover { background: var(--bg-surface); border-color: var(--ink-primary); }
+
+/* ---------- 输入区 ---------- */
 .chat-input {
   display: flex;
+  align-items: center;
   gap: 10px;
-  padding: 12px 16px 14px;
+  padding: 12px 18px 16px;
+}
+.chat-input :deep(.el-input__wrapper) { border-radius: var(--radius-pill); }
+.send-btn {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin-left: 0;
+  font-size: 16px;
+}
+.send-btn.is-stop {
+  background: #ffffff;
+  border-color: #e4e4e7;
+  color: var(--ink-primary);
+  font-size: 12px;
 }
 </style>

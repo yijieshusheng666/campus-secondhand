@@ -1,0 +1,499 @@
+/* 全局设计变量 + Element Plus 主题覆盖。
+   画廊风：白底、无边框卡片、唯一品牌点缀色 #ff2442 只留给 Logo / 价格 / 搜索圆钮 / 未读红点。
+   必须在 element-plus 的样式之后引入（见 main.js）。 */
+
+/* ========== 0. 设计变量 ========== */
+:root {
+  /* 核心色板：Airbnb / 小红书 / Apple 极简画廊风 */
+  --bg-canvas: #ffffff;
+  --bg-surface: #f5f5f7;
+  --bg-hover: #efefef;
+  --border-hairline: #ebebeb;
+
+  --ink-primary: #111111;
+  --ink-secondary: #71717a;
+  --ink-muted: #a1a1aa;
+
+  /* 唯一克制品牌点缀色：Logo、价格、搜索圆钮、未读红点 */
+  --brand-accent: #ff2442;
+  --brand-accent-soft: #fff1f3;
+  --price-color: #ff2442;
+
+  /* 圆角与阴影 */
+  --radius-card: 16px;
+  --radius-modal: 24px;
+  --radius-pill: 999px;
+  --shadow-search: 0 8px 28px rgba(0, 0, 0, 0.08);
+  --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.14);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.18);
+
+  /* 物理缓动曲线 */
+  --ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* 覆盖 Element Plus 默认主题 */
+  --el-color-primary: #111111;
+  --el-color-primary-light-3: #3f3f46;
+  --el-color-primary-light-5: #71717a;
+  --el-color-primary-light-7: #d4d4d8;
+  --el-color-primary-light-8: #e4e4e7;
+  --el-color-primary-light-9: #f5f5f7;
+  --el-color-primary-dark-2: #000000;
+
+  --el-text-color-primary: #111111;
+  --el-text-color-regular: #3f3f46;
+  --el-text-color-secondary: #71717a;
+  --el-border-color: #ebebeb;
+  --el-border-color-light: #f0f0f0;
+  --el-bg-color: #ffffff;
+  --el-bg-color-page: #ffffff;
+  --el-font-family: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--el-font-family);
+  -webkit-font-smoothing: antialiased;
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+}
+
+/* 防止打开弹窗时页面横向抖动。
+   Element Plus 的 useLockscreen 会把 body 宽度内联设成 calc(100% - 滚动条宽度)，
+   但 html 本来就常驻滚动条（上面 overflow-y: scroll），滚动条并不会消失，
+   这份补偿纯属多余：整页会向左平移约 8px，关闭弹窗后再移回来。 */
+body.el-popup-parent--hidden {
+  width: 100% !important;
+  padding-right: 0 !important;
+  overflow: hidden !important;
+}
+
+/* ========== 1. 按钮微交互（按压回弹 + 胶囊风格） ========== */
+.el-button {
+  border-radius: var(--radius-pill);
+  font-weight: 500;
+  transition: transform 120ms var(--ease-press), background-color 180ms ease,
+    border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.el-button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.el-button--primary {
+  background: var(--ink-primary);
+  border-color: var(--ink-primary);
+  color: #ffffff;
+}
+
+.el-button--primary:hover:not(:disabled),
+.el-button--primary:focus:not(:disabled) {
+  background: #27272a;
+  border-color: #27272a;
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(17, 17, 17, 0.16);
+}
+
+.el-button.is-plain,
+.el-button--default {
+  background: #ffffff;
+  border-color: #e4e4e7;
+  color: var(--ink-primary);
+}
+
+.el-button.is-plain:hover:not(:disabled),
+.el-button--default:hover:not(:disabled) {
+  background: var(--bg-surface);
+  border-color: var(--ink-primary);
+  color: var(--ink-primary);
+}
+
+/* 输入框统一去框化浅雾灰风格 */
+.el-input__wrapper,
+.el-textarea__inner {
+  background: var(--bg-surface);
+  box-shadow: none !important;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus {
+  background: #ffffff;
+  border-color: var(--ink-primary);
+  box-shadow: 0 0 0 3px rgba(17, 17, 17, 0.06) !important;
+}
+
+/* ========== 2. 顶部导航与 2px 黑线下划线 ========== */
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  height: 68px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: saturate(180%) blur(12px);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.nav-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 22px 4px;
+  color: var(--ink-secondary);
+  font-size: 15px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 180ms ease;
+}
+
+.nav-item:hover,
+.nav-item.is-active {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.nav-item::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--ink-primary);
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 240ms var(--ease-smooth);
+}
+
+.nav-item.is-active::after {
+  transform: scaleX(1);
+}
+
+/* ========== 3. 无边框画廊商品卡片 + 图片轻微放大 ========== */
+.goods-card {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.goods-card__media {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+
+.goods-card__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 320ms var(--ease-smooth);
+}
+
+.goods-card:hover .goods-card__media img {
+  transform: scale(1.035);
+}
+
+.goods-card__price {
+  color: var(--price-color);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 收藏心形弹性动效 */
+.heart-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(6px);
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: transform 140ms var(--ease-press), background-color 180ms ease;
+}
+
+.heart-btn:active {
+  transform: scale(0.88);
+}
+
+.heart-btn.is-liked {
+  color: var(--brand-accent);
+  animation: heart-pop 280ms var(--ease-spring);
+}
+
+@keyframes heart-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.26); }
+  100% { transform: scale(1); }
+}
+
+/* ========== 4. 磨砂暗化弹窗（Element Plus el-dialog） ========== */
+/* 选择器统一加 html 前缀：el-dialog 只出现在懒加载的视图里，它的样式 chunk 会晚于
+   theme.css 注入，同权重时「后者胜」会把这里的覆盖顶掉。多一级特异性即可免疫顺序。 */
+html .el-overlay {
+  background: rgba(0, 0, 0, 0.38) !important;
+  backdrop-filter: blur(8px);
+}
+
+html .el-dialog {
+  border-radius: var(--radius-modal) !important;
+  padding: 24px 28px !important;
+  box-shadow: var(--shadow-modal) !important;
+  border: 1px solid var(--border-hairline);
+}
+
+.dialog-fade-enter-active .el-dialog {
+  animation: modal-in 220ms var(--ease-smooth);
+}
+
+.dialog-fade-leave-active .el-dialog {
+  animation: modal-in 160ms var(--ease-press) reverse;
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* 弹窗标题：左对齐、无下划线，和正文的字号层级拉开 */
+html .el-dialog__title {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+html .el-dialog__headerbtn {
+  top: 20px;
+  right: 20px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  transition: background-color 180ms ease;
+}
+
+html .el-dialog__headerbtn:hover {
+  background: var(--bg-hover);
+}
+
+/* ========== 5. AI 助手曜石黑胶囊 & 展开面板 ========== */
+.ai-fab {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  z-index: 900;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 20px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--ink-primary);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: var(--shadow-float);
+  cursor: pointer;
+  transition: transform 140ms var(--ease-press), box-shadow 200ms ease;
+}
+
+.ai-fab:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.22);
+}
+
+.ai-fab:active {
+  transform: scale(0.96);
+}
+
+.ai-panel {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  z-index: 950;
+  width: 380px;
+  height: min(540px, calc(100vh - 56px));
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-modal);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+  transform-origin: bottom right;
+}
+
+.ai-panel-enter-active {
+  transition: opacity 220ms ease, transform 260ms var(--ease-smooth);
+}
+
+.ai-panel-leave-active {
+  transition: opacity 160ms ease, transform 180ms var(--ease-press);
+}
+
+.ai-panel-enter-from,
+.ai-panel-leave-to {
+  opacity: 0;
+  transform: scale(0.92) translateY(14px);
+}
+
+/* ========== 6. 通用小件（各视图共用） ========== */
+
+/* 星级：Element 默认的琥珀色换成品牌点缀色，和价格、未读红点同一套 */
+.el-rate { --el-rate-fill-color: var(--price-color); }
+
+/* 搜索胶囊：白底、柔阴影、右端品牌色圆钮 */
+.search-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 52px;
+  padding: 0 8px 0 20px;
+  border-radius: var(--radius-pill);
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-search);
+  transition: box-shadow 200ms ease, border-color 200ms ease;
+}
+
+.search-pill:focus-within {
+  border-color: var(--ink-primary);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.12);
+}
+
+.search-pill__submit {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 50%;
+  background: var(--brand-accent);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 140ms var(--ease-press), filter 180ms ease;
+}
+
+.search-pill__submit:hover {
+  filter: brightness(1.08);
+}
+
+.search-pill__submit:active {
+  transform: scale(0.94);
+}
+
+/* 浅灰药丸标签（分类、校区、亮点） */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.pill.is-solid {
+  background: var(--ink-primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* 章节主标题：大字号 + 一行灰副标 */
+.page-head {
+  margin-bottom: 20px;
+}
+
+.page-head__title {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink-primary);
+}
+
+.page-head__sub {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: var(--ink-secondary);
+}
+
+/* ========== 7. 移动端（≤768px / ≤480px） ========== */
+@media (max-width: 768px) {
+  .app-header {
+    height: auto;
+  }
+
+  .nav-item {
+    padding: 10px 2px;
+    font-size: 13px;
+  }
+
+  /* 手机上 AI 面板全屏：380px 宽的浮窗在 375px 屏上只剩边角 */
+  .ai-panel {
+    inset: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    border: none;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    box-sizing: border-box;
+  }
+
+  .ai-fab {
+    right: calc(16px + env(safe-area-inset-right, 0px));
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .page-head__title {
+    font-size: 24px;
+  }
+
+  .search-pill {
+    height: 46px;
+    padding: 0 6px 0 14px;
+  }
+}
+
+@media (max-width: 480px) {
+  .nav-item {
+    font-size: 12.5px;
+  }
+
+  .page-head__title {
+    font-size: 22px;
+  }
+}

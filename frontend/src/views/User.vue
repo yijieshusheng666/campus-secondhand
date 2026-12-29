@@ -512,6 +512,11 @@ onMounted(() => {
 
 <template>
   <div class="user-page">
+    <header class="page-head">
+      <h1 class="page-head__title">个人中心</h1>
+      <p class="page-head__sub">管理商品、售出记录、信用分与收货地址</p>
+    </header>
+
     <!-- 未登录也能进个人中心：给一张明确的提示卡，而不是空白或报错 -->
     <div v-if="!user" class="guest-card">
       <img class="guest-logo" src="/images/logo.png" alt="校园二手交易平台">
@@ -527,7 +532,7 @@ onMounted(() => {
 
     <div v-else>
       <!-- 用户信息 -->
-      <el-card class="user-card" shadow="never">
+      <div class="user-card">
         <div class="user-info" @click="toLogin">
           <el-avatar :size="72" class="user-avatar" :src="avatarUrl(user)">
             {{ user.username?.charAt(0) }}
@@ -553,19 +558,19 @@ onMounted(() => {
           <el-button type="danger" plain @click="onLogout">退出登录</el-button>
         </div>
         <p class="verify-note">真实姓名仅用于人工身份审核；可撤回当前核验，历史审核资料按留存政策处理。请不要上传证件照片或无关隐私资料。</p>
-      </el-card>
+      </div>
 
       <!-- 首屏空窗：骨架块高度贴近真实卡片，数据到位后原地替换 -->
       <div v-if="!ready" class="user-skeleton">
-        <el-card v-for="n in 3" :key="n" class="section-card" shadow="never">
+        <div v-for="n in 3" :key="n" class="section-card">
           <el-skeleton :rows="n === 1 ? 2 : 3" animated />
-        </el-card>
+        </div>
       </div>
 
       <template v-else>
 
       <!-- B3 信用分与收到的评价 -->
-      <el-card class="section-card" shadow="never">
+      <div class="section-card">
         <div class="section-header">
           <h3>我的信用</h3>
           <el-tag size="small" :type="credit.creditScore >= 75 ? 'success' : 'info'">
@@ -592,10 +597,10 @@ onMounted(() => {
           <div class="review-sub">{{ r.goodsTitle }} · {{ formatTime(r.createdAt) }}</div>
         </div>
         <PageNav :page="reviewPage" :size="PAGE_SIZE" :count="reviews.length" @change="loadReviews" />
-      </el-card>
+      </div>
 
       <!-- 我的商品 -->
-      <el-card class="section-card" shadow="never">
+      <div class="section-card">
         <div class="section-header">
           <h3>我发布的商品</h3>
           <el-button size="small" type="danger" plain @click="batchOffShelf">批量下架</el-button>
@@ -626,10 +631,10 @@ onMounted(() => {
           </div>
         </div>
         <PageNav :page="goodsPage" :size="PAGE_SIZE" :count="myGoods.length" @change="loadMyGoods" />
-      </el-card>
+      </div>
 
       <!-- 售出记录 -->
-      <el-card class="section-card" shadow="never">
+      <div class="section-card">
         <div class="section-header">
           <h3>售出记录 · 模拟交易</h3>
         </div>
@@ -665,7 +670,7 @@ onMounted(() => {
           </div>
         </div>
         <PageNav :page="salesPage" :size="PAGE_SIZE" :count="sales.length" @change="loadSales" />
-      </el-card>
+      </div>
       <UserDisputes />
     </template>
     </div>
@@ -778,35 +783,50 @@ onMounted(() => {
 /* 首屏骨架：只在数据回来前出现，占位高度贴近真实卡片 */
 .user-skeleton .section-card :deep(.el-skeleton__item) { border-radius: 6px; }
 /* 未登录提示卡 */
-.guest-card { background: #fff; border-radius: 12px; padding: 48px 24px; text-align: center; }
+.guest-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 48px 24px;
+  text-align: center;
+}
 .guest-logo { height: 56px; width: auto; display: block; margin: 0 auto 14px; }
-.guest-title { font-size: 18px; color: var(--ink-color); margin: 0 0 8px; }
-.guest-hint { font-size: 13px; color: #999; line-height: 1.8; margin: 0 0 22px; }
-.user-card { margin-bottom: 16px; }
+.guest-title { font-size: 18px; font-weight: 600; color: var(--ink-primary); margin: 0 0 8px; }
+.guest-hint { font-size: 13px; color: var(--ink-secondary); line-height: 1.8; margin: 0 0 22px; }
+
+/* 卡片容器：与首页/订单页同一套（白底 + 发丝边框 + 16px 圆角） */
+.user-card,
+.section-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
 .verify-tag { margin-left: 8px; vertical-align: middle; }
 .verify-body { font-size: 13px; }
-.verify-tip { color: #666; margin: 0 0 12px; }
+.verify-tip { color: var(--ink-secondary); margin: 0 0 12px; }
 .verify-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.verify-label { width: 64px; color: #888; flex-shrink: 0; }
-.verify-value { color: var(--ink-color); font-weight: 600; }
-.verify-note { color: #777; font-size: 12px; line-height: 1.6; margin: 4px 0 0; }
+.verify-label { width: 64px; color: var(--ink-secondary); flex-shrink: 0; }
+.verify-value { color: var(--ink-primary); font-weight: 600; }
+.verify-note { color: var(--ink-muted); font-size: 12px; line-height: 1.6; margin: 4px 0 0; }
 
 /* B3 信用分 */
 .credit-row { display: flex; align-items: center; gap: 20px; padding: 6px 0 14px; }
 .credit-score { font-size: 40px; font-weight: bold; color: var(--price-color); line-height: 1; }
-.credit-unit { font-size: 14px; margin-left: 2px; color: #999; }
-.credit-meta { font-size: 13px; color: #666; line-height: 1.9; }
-.credit-formula { font-size: 11px; color: #bbb; }
-.review-item { padding: 10px 0; border-top: 1px solid #f0f0f0; }
+.credit-unit { font-size: 14px; margin-left: 2px; color: var(--ink-muted); }
+.credit-meta { font-size: 13px; color: var(--ink-secondary); line-height: 1.9; }
+.credit-formula { font-size: 11px; color: var(--ink-muted); }
+.review-item { padding: 10px 0; border-top: 1px solid var(--border-hairline); }
 .review-item-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.review-from { font-size: 13px; font-weight: 600; color: var(--ink-color); }
-.review-text { font-size: 13px; color: #555; line-height: 1.6; margin: 4px 0; }
-.review-sub { font-size: 11px; color: #bbb; }
+.review-from { font-size: 13px; font-weight: 600; color: var(--ink-primary); }
+.review-text { font-size: 13px; color: var(--ink-secondary); line-height: 1.6; margin: 4px 0; }
+.review-sub { font-size: 11px; color: var(--ink-muted); }
 .sale-tags { display: flex; align-items: center; gap: 6px; }
 .goods-status-tag { margin-left: 6px; vertical-align: middle; }
 .goods-row-reject { font-size: 12px; color: var(--el-color-danger); margin-top: 4px; }
 .goods-row-actions { display: flex; gap: 6px; flex-shrink: 0; }
-.edit-note { font-size: 12px; color: #b8860b; margin: 0; line-height: 1.6; }
+.edit-note { font-size: 12px; color: var(--ink-secondary); margin: 0; line-height: 1.6; }
 
 /* 头像选盘：4 张内置头像，选中项描边高亮 */
 .avatar-picker { display: flex; gap: 14px; justify-content: center; }
@@ -821,11 +841,11 @@ onMounted(() => {
   cursor: pointer;
   transition: all 0.2s;
 }
-.avatar-option:hover { background: #fffbea; }
-.avatar-option.active { border-color: var(--el-color-primary-dark-2); background: #fffbea; }
+.avatar-option:hover { background: var(--bg-surface); }
+.avatar-option.active { border-color: var(--el-color-primary-dark-2); background: var(--bg-surface); }
 .avatar-option img { width: 56px; height: 56px; border-radius: 50%; display: block; }
-.avatar-name { font-size: 12px; color: #666; }
-.avatar-note { font-size: 12px; color: #bbb; text-align: center; margin: 12px 0 0; line-height: 1.6; }
+.avatar-name { font-size: 12px; color: var(--ink-secondary); }
+.avatar-note { font-size: 12px; color: var(--ink-muted); text-align: center; margin: 12px 0 0; line-height: 1.6; }
 /* 标签 / 按钮里的小图标（与订单页保持一致） */
 .tag-icon {
   width: 15px;
@@ -844,10 +864,10 @@ onMounted(() => {
   margin-right: 4px;
 }
 
-.section-hint { font-size: 12px; color: #bbb; }
+.section-hint { font-size: 12px; color: var(--ink-muted); }
 .user-info { text-align: center; cursor: default; }
-.user-avatar { background: #ffd21e; color: #23201a; font-size: 28px; font-weight: 600; margin-bottom: 8px; }
-.stuid { color: #999; font-size: 13px; margin-top: 4px; }
+.user-avatar { background: var(--bg-surface); color: var(--ink-primary); font-size: 28px; font-weight: 600; margin-bottom: 8px; }
+.stuid { color: var(--ink-muted); font-size: 13px; margin-top: 4px; }
 .menu-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
 .menu-row .el-button + .el-button { margin-left: 0; }
 .section-card { margin-bottom: 16px; }
@@ -857,26 +877,26 @@ onMounted(() => {
   align-items: center;
   margin-bottom: 12px;
 }
-.section-header h3 { font-size: 16px; }
+.section-header h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink-primary); }
 .goods-row {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   padding: 12px 0;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--border-hairline);
 }
 .goods-row:last-child { border-bottom: none; }
 .goods-row-main { flex: 1; }
 .goods-row-title { font-weight: bold; margin-bottom: 4px; }
 .goods-row-price { color: var(--price-color); margin-bottom: 4px; }
-.goods-row-desc { font-size: 13px; color: #666; }
-.sale-row { padding: 12px 0; border-bottom: 1px solid #f0f0f0; }
+.goods-row-desc { font-size: 13px; color: var(--ink-secondary); }
+.sale-row { padding: 12px 0; border-bottom: 1px solid var(--border-hairline); }
 .sale-row:last-child { border-bottom: none; }
 .sale-header { display: flex; justify-content: space-between; margin-bottom: 8px; }
 .sale-buyer { font-weight: bold; }
-.sale-line { font-size: 13px; color: #333; margin-bottom: 4px; }
+.sale-line { font-size: 13px; color: var(--ink-secondary); margin-bottom: 4px; }
 .sale-price { color: var(--price-color); font-weight: bold; margin-bottom: 4px; }
-.sale-time { font-size: 12px; color: #999; }
+.sale-time { font-size: 12px; color: var(--ink-muted); }
 .sale-actions { margin-top: 8px; text-align: right; }
 .addr-list { margin-bottom: 14px; max-height: 240px; overflow-y: auto; }
 .addr-item {
@@ -884,20 +904,23 @@ onMounted(() => {
   justify-content: space-between;
   align-items: center;
   padding: 10px;
-  border: 1px solid #ddd;
-  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
   margin-bottom: 8px;
   cursor: pointer;
   font-size: 14px;
 }
-.addr-item.active { border-color: #ffd21e; background: #fffbea; }
-.addr-detail { font-size: 13px; color: #666; margin-top: 2px; }
-.addr-empty { color: #999; font-size: 13px; padding: 8px 0; }
+.addr-item.active { border-color: var(--ink-primary); background: var(--bg-surface); }
+.addr-detail { font-size: 13px; color: var(--ink-secondary); margin-top: 2px; }
+.addr-empty { color: var(--ink-muted); font-size: 13px; padding: 8px 0; }
 
 /* ============================================================
    移动端适配（≤768px）
    ============================================================ */
 @media (max-width: 768px) {
+  .user-card,
+  .section-card { padding: 14px 16px; }
+
   /* 个人中心头部这一排有 5 个按钮（实名/昵称/头像/地址/退出）。
      桌面靠 justify-content: center 居中，但**没有 wrap**：5 个按钮总宽约 480px，
      在 375px 屏上会向两侧同时溢出 —— 最左边那个被裁掉一半，

@@ -175,7 +175,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <el-card shadow="never">
+    <div class="panel">
       <div class="toolbar">
         <el-input v-model="kw" placeholder="搜索标题 / 描述" clearable style="width: 220px"
                   @keyup.enter="load" @clear="load" />
@@ -247,7 +247,7 @@ onMounted(async () => {
         </el-table>
       </div>
       <PageNav :page="page" :size="PAGE_SIZE" :count="filtered.length" :has-next="total === null ? undefined : page * PAGE_SIZE < total" :loading="loading" @change="load" />
-    </el-card>
+    </div>
 
     <el-dialog v-model="detailVisible" :title="detailRow?.title || '商品详情'" width="560px">
       <el-descriptions v-if="detailRow" :column="1" border size="small">
@@ -286,21 +286,28 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.panel {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .grow { flex: 1; }
-.count { font-size: 12px; color: #999; }
+.count { font-size: 12px; color: var(--ink-muted); }
 .action-bar {
   display: flex; align-items: center; gap: 10px;
   padding: 8px 12px; margin-bottom: 10px;
-  background: #fff7d6; border-radius: 8px;
-  font-size: 13px; color: var(--ink-color);
+  background: var(--bg-surface); border-radius: 12px;
+  font-size: 13px; color: var(--ink-primary);
 }
 .slide-enter-active, .slide-leave-active { transition: opacity .18s ease, transform .18s ease; }
 .slide-enter-from, .slide-leave-to { opacity: 0; transform: translateY(-4px); }
 /* 表格横向滚动兜底，避免窄屏把布局撑破 */
 .table-wrap { overflow-x: auto; }
-.g-name { font-size: 13px; color: var(--ink-color); font-weight: 500; }
-.g-desc { font-size: 11px; color: #aaa; margin-top: 2px; }
+.g-name { font-size: 13px; color: var(--ink-primary); font-weight: 500; }
+.g-desc { font-size: 11px; color: var(--ink-muted); margin-top: 2px; }
 .price { color: var(--price-color); font-weight: 600; font-variant-numeric: tabular-nums; }
 /* 商品描述是多行文本，必须保留换行并给一个最大高度，
    否则超长描述会把弹窗撑得很高、滚动条忽隐忽现，那又会变成另一种抖动 */
@@ -308,10 +315,14 @@ onMounted(async () => {
   max-height: 180px; overflow-y: auto; }
 .reject-reason { font-size: 12px; color: var(--el-color-danger); margin-left: 8px; }
 .audit-list { margin-top: 14px; }
-.audit-list h4 { margin: 0 0 8px; font-size: 13px; color: var(--ink-color); }
+.audit-list h4 { margin: 0 0 8px; font-size: 13px; color: var(--ink-primary); }
 .audit-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 5px 0; font-size: 12px; border-top: 1px dashed #eee; }
-.audit-admin { color: #666; }
-.audit-time { color: #aaa; }
+  padding: 5px 0; font-size: 12px; border-top: 1px dashed var(--border-hairline); }
+.audit-admin { color: var(--ink-secondary); }
+.audit-time { color: var(--ink-muted); }
 .audit-reason { color: var(--el-color-danger); }
+
+@media (max-width: 768px) {
+  .panel { padding: 14px 16px; }
+}
 </style>

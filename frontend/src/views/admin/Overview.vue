@@ -81,15 +81,14 @@ function widthOf(row, rows) {
 
 onMounted(load)
 </script>
-
 <template>
   <div v-loading="loading">
     <div class="stat-row">
-      <el-card v-for="c in cards" :key="c.label" shadow="never" class="stat-card">
-        <div class="stat-value">{{ c.value }}</div>
+      <div v-for="c in cards" :key="c.label" class="stat-card">
         <div class="stat-label">{{ c.label }}</div>
+        <div class="stat-value">{{ c.value }}</div>
         <div class="stat-hint">{{ c.hint }}</div>
-      </el-card>
+      </div>
     </div>
 
     <el-alert
@@ -100,9 +99,9 @@ onMounted(load)
     />
 
     <el-alert title="订单金额与结算指标仅为模拟，不代表真实资金流水。" type="info" :closable="false" show-icon class="mb" />
-    <el-row :gutter="12">
+    <el-row :gutter="16">
       <el-col :xs="24" :lg="14">
-        <el-card shadow="never" class="mb">
+        <div class="panel">
           <div class="card-head"><h3>商品分类分布</h3></div>
           <el-empty v-if="!byCategory.length" description="还没有商品" :image-size="70" />
           <div v-else class="bars">
@@ -114,11 +113,11 @@ onMounted(load)
               <span class="bar-val">{{ r.value }}</span>
             </div>
           </div>
-        </el-card>
+        </div>
       </el-col>
 
       <el-col :xs="24" :lg="10">
-        <el-card shadow="never" class="mb">
+        <div class="panel">
           <div class="card-head"><h3>商品价格区间</h3></div>
           <el-empty v-if="!priceStat" description="暂无有效价格" :image-size="70" />
           <el-descriptions v-else :column="1" size="small" border>
@@ -126,13 +125,13 @@ onMounted(load)
             <el-descriptions-item label="均价">¥{{ priceStat.avgPrice }}</el-descriptions-item>
             <el-descriptions-item label="最高价">¥{{ priceStat.maxPrice }}</el-descriptions-item>
           </el-descriptions>
-        </el-card>
+        </div>
       </el-col>
     </el-row>
 
-    <el-row :gutter="12">
+    <el-row :gutter="16">
       <el-col :xs="24" :lg="14">
-        <el-card shadow="never" class="mb">
+        <div class="panel">
           <div class="card-head"><h3>订单状态分布</h3></div>
           <el-empty v-if="!ordersByStatus.length" description="还没有订单" :image-size="70" />
           <div v-else class="bars">
@@ -144,11 +143,11 @@ onMounted(load)
               <span class="bar-val">{{ r.value }}</span>
             </div>
           </div>
-        </el-card>
+        </div>
       </el-col>
 
       <el-col :xs="24" :lg="10">
-        <el-card shadow="never" class="mb">
+        <div class="panel">
           <div class="card-head"><h3>商品状态分布</h3></div>
           <el-empty v-if="!goodsByStatus.length" description="还没有商品" :image-size="70" />
           <div v-else class="bars">
@@ -160,7 +159,7 @@ onMounted(load)
               <span class="bar-val">{{ r.value }}</span>
             </div>
           </div>
-        </el-card>
+        </div>
       </el-col>
     </el-row>
     <el-card shadow="never" class="mb">
@@ -180,18 +179,74 @@ onMounted(load)
 </template>
 
 <style scoped>
-.stat-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
-.stat-card { flex: 1; min-width: 150px; }
-.stat-value { font-size: 26px; font-weight: 700; color: var(--ink-color); line-height: 1.2; }
-.stat-label { font-size: 13px; margin-top: 4px; color: #666; }
-.stat-hint { font-size: 11px; margin-top: 2px; color: #bbb; }
-.mb { margin-bottom: 12px; }
-.card-head { margin-bottom: 8px; }
-.card-head h3 { margin: 0; font-size: 14px; color: var(--ink-color); }
-.bars { display: flex; flex-direction: column; gap: 8px; }
-.bar-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-.bar-name { width: 72px; text-align: right; color: #666; flex-shrink: 0; }
-.bar-track { flex: 1; height: 12px; background: #f2f3f5; border-radius: 6px; overflow: hidden; }
-.bar-fill { height: 100%; background: #ffd21e; border-radius: 6px; }
-.bar-val { width: 32px; color: #999; flex-shrink: 0; }
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.stat-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+}
+.stat-label { font-size: 13px; color: var(--ink-secondary); }
+.stat-value {
+  margin: 8px 0 6px;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+.stat-hint { font-size: 12px; color: var(--ink-muted); }
+
+.mb { margin-bottom: 16px; }
+
+.panel {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+.card-head { margin-bottom: 14px; }
+.card-head h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink-primary); }
+
+.bars { display: flex; flex-direction: column; gap: 12px; }
+.bar-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.bar-name { width: 76px; text-align: right; color: var(--ink-secondary); flex-shrink: 0; }
+.bar-track {
+  flex: 1;
+  height: 8px;
+  background: var(--bg-surface);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+.bar-fill {
+  height: 100%;
+  background: var(--ink-primary);
+  border-radius: var(--radius-pill);
+  transition: width 320ms var(--ease-smooth);
+}
+.bar-val {
+  width: 36px;
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 768px) {
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat-card { padding: 14px 16px; }
+  .stat-value { font-size: 24px; }
+  .panel { padding: 14px 16px; }
+  .bar-name { width: 64px; }
+}
+
+@media (max-width: 480px) {
+  .stat-row { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

@@ -207,8 +207,14 @@ async function onPublish() {
 
 <template>
   <div class="publish-page">
-    <el-card class="publish-card">
-      <el-form label-position="top" @submit.prevent="onPublish">
+    <div class="publish-inner">
+      <header class="page-head">
+        <h1 class="page-head__title">发布商品</h1>
+        <p class="page-head__sub">填写商品信息并上传图片</p>
+      </header>
+
+      <div class="publish-card">
+        <el-form label-position="top" @submit.prevent="onPublish">
         <el-form-item label="商品标题">
           <el-input v-model="form.title" maxlength="80" placeholder="请输入商品名称" />
         </el-form-item>
@@ -257,19 +263,30 @@ async function onPublish() {
         </el-form-item>
         <div class="submit-tip">提交后进入「待审核」，管理员审核通过后会在首页展示</div>
         <el-button type="primary" class="submit-btn" :loading="submitting" @click="onPublish">提交发布</el-button>
-      </el-form>
-    </el-card>
+        </el-form>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.field-tip { font-size: 12px; color: #bbb; margin-top: 4px; line-height: 1.5; }
+.field-tip { font-size: 12px; color: var(--ink-muted); margin-top: 4px; line-height: 1.5; }
 .price-row { display: flex; gap: 10px; width: 100%; align-items: center; }
-.price-hint { font-size: 12px; color: #1a5fb4; margin-top: 6px; line-height: 1.6; }
-.price-hint.coarse { color: #b8860b; }
+.price-hint { font-size: 12px; color: var(--ink-primary); margin-top: 6px; line-height: 1.6; }
+.price-hint.coarse { color: var(--ink-secondary); }
 .ai-upload-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .publish-page { display: flex; justify-content: center; }
-.publish-card { width: 100%; max-width: 640px; }
-.submit-tip { font-size: 12px; color: #b8860b; margin-bottom: 8px; text-align: center; }
+.publish-inner { width: 100%; max-width: 640px; }
+.publish-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 22px 24px 24px;
+}
+.submit-tip { font-size: 12px; color: var(--ink-secondary); margin-bottom: 8px; text-align: center; }
 .submit-btn { width: 100%; }
+
+@media (max-width: 768px) {
+  .publish-card { padding: 16px 14px 18px; }
+}
 </style>
