@@ -25,22 +25,22 @@ jobs:
           MYSQL_USER: campus_audit
           MYSQL_PASSWORD: ci-only-not-production
         ports:
-          - 3306/tcp
+          - "33306:3306"
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=20
     env:
-      CAMPUS_TEST_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_audit_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_TEST_DB_URL: jdbc:mysql://127.0.0.1:33306/campus_audit_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
       CAMPUS_TEST_DB_USER: campus_audit
       CAMPUS_TEST_DB_PASSWORD: ci-only-not-production
-      CAMPUS_TRADE_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_trade_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_TRADE_DB_URL: jdbc:mysql://127.0.0.1:33306/campus_trade_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
       CAMPUS_TRADE_DB_USER: campus_audit
       CAMPUS_TRADE_DB_PASSWORD: ci-only-not-production
-      CAMPUS_LEGACY_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_legacy_ci_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
-      CAMPUS_INVALID_LEGACY_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_legacy_ci_invalid?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
-      CAMPUS_AUTH_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}/campus_auth_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_LEGACY_DB_URL: jdbc:mysql://127.0.0.1:33306/campus_legacy_ci_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_INVALID_LEGACY_DB_URL: jdbc:mysql://127.0.0.1:33306/campus_legacy_ci_invalid?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
+      CAMPUS_AUTH_DB_URL: jdbc:mysql://127.0.0.1:33306/campus_auth_test?sslMode=REQUIRED&serverTimezone=Asia/Shanghai
       CAMPUS_AUTH_DB_USER: campus_audit
       CAMPUS_AUTH_DB_PASSWORD: ci-only-not-production
     steps:
