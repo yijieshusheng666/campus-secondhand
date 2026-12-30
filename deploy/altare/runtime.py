@@ -12,9 +12,11 @@ import binascii
 import ipaddress
 import os
 import re
+import select
 import shutil
 import signal
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -206,8 +208,14 @@ def write_nginx(host: str, networks: list[str], serve: bool) -> None:
     source = BASE / "nginx-source"
     main = (source / "nginx.conf").read_text(encoding="utf-8")
     main = single_replace(main, "worker_processes auto;", "worker_processes 1;")
+    # nginx runs unprivileged. Do not reopen root-owned container stdout/stderr
+    # handles via /dev/fd; stderr is nginx's built-in inherited descriptor and
+    # access/probe logs go through an owned, continuously drained FIFO.
+    main = single_replace(main, "error_log /dev/stderr warn;", "error_log stderr warn;")
+    main = single_replace(main, "access_log /dev/stdout safe;", f"access_log {RUN}/nginx-access.pipe safe;")
     main = single_replace(main, "include /etc/nginx/conf.d/*.conf;", proxy_maps(host, networks) + f"\n    include {RUN}/site.conf;")
     site = production_site((source / "docker-http.conf").read_text(encoding="utf-8"), host) if serve else probe_site()
+    site = site.replace("/dev/stdout", f"{RUN}/nginx-access.pipe")
     site = site.replace("/etc/nginx/snippets/security-headers.conf", f"{RUN}/security-headers.conf")
     headers = (source / "security-headers.conf").read_text(encoding="utf-8")
     if serve:
@@ -216,6 +224,31 @@ def write_nginx(host: str, networks: list[str], serve: bool) -> None:
     (RUN / "site.conf").write_text(site, encoding="utf-8")
     (RUN / "security-headers.conf").write_text(headers, encoding="utf-8")
     subprocess.run(["nginx", "-t", "-c", str(RUN / "nginx.conf")], check=True, env=base_env())
+
+def access_log_pipe() -> tuple[int, threading.Event, threading.Thread]:
+    path = RUN / "nginx-access.pipe"
+    if path.is_symlink():
+        raise SetupError("Access log pipe must not be a symlink")
+    if path.exists():
+        info = path.stat()
+        if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid():
+            raise SetupError("Access log pipe has unexpected type or owner")
+    else:
+        os.mkfifo(path, mode=0o600)
+    # Keep a read/write descriptor open before nginx -t opens the writer.
+    # This avoids both startup deadlock and unbounded disk-backed logs.
+    fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    stopping = threading.Event()
+    def drain():
+        while not stopping.is_set():
+            if select.select([fd], [], [], 0.2)[0]:
+                payload = os.read(fd, 65536)
+                if payload:
+                    sys.stdout.buffer.write(payload)
+                    sys.stdout.buffer.flush()
+    thread = threading.Thread(target=drain, daemon=True)
+    thread.start()
+    return fd, stopping, thread
 
 def prepare_data() -> None:
     for name in ("uploads", "private-evidence", "knowledge", "index", "metrics"):
@@ -346,8 +379,15 @@ def main() -> int:
         # Probe can be created before a domain is assigned, safely fail closed.
         host = exact_origin(env["ALTARE_URL"])[1] if env.get("ALTARE_URL") else "unconfigured.invalid"
         networks = []
-    write_nginx(host, networks, serve)
+    log_fd, log_stop, log_thread = access_log_pipe()
     children: list[subprocess.Popen] = []
+    try:
+        write_nginx(host, networks, serve)
+    except BaseException:
+        log_stop.set()
+        log_thread.join(timeout=1)
+        os.close(log_fd)
+        raise
     health = start_health_server(children) if serve else None
     stopping = threading.Event()
     def on_signal(signum, frame):
@@ -377,6 +417,9 @@ def main() -> int:
         if health is not None:
             health.shutdown()
             health.server_close()
+        log_stop.set()
+        log_thread.join(timeout=1)
+        os.close(log_fd)
 
 if __name__ == "__main__":
     try:
