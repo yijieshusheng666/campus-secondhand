@@ -23,14 +23,50 @@ const PLACEHOLDER =
     '</svg>'
   )
 
+// Follow the actual src on every DOM update and keep listening across gallery navigation.
+const states = new WeakMap()
+
+function showPlaceholder(el, state) {
+  const current = el.getAttribute('src')
+  const fallback = state.custom || PLACEHOLDER
+  // If a custom fallback fails, use the local one; never retry a failing fallback in a loop.
+  const next = current === fallback ? PLACEHOLDER : fallback
+  if (current !== next && current !== PLACEHOLDER) el.src = next
+  el.classList.add('img-fallback')
+}
+
+function checkSource(el, state) {
+  const source = el.getAttribute('src')
+  if (!source?.trim()) {
+    showPlaceholder(el, state)
+  } else if (source === PLACEHOLDER || source === state.custom) {
+    el.classList.add('img-fallback')
+  } else if (el.complete && !el.naturalWidth) {
+    // A cached failure may have occurred before the mounted hook registered the listener.
+    showPlaceholder(el, state)
+  } else {
+    el.classList.remove('img-fallback')
+  }
+}
+
 export const imgFallback = {
   mounted(el, binding) {
-    el.addEventListener('error', handler, { once: true })
-    function handler() {
-      // 用 binding.arg 支持 <img v-img-fallback:customUrl> 传自定义占位图
-      el.src = binding.arg || PLACEHOLDER
-      el.classList.add('img-fallback')
-    }
+    const state = { custom: binding.arg }
+    state.onError = () => showPlaceholder(el, state)
+    states.set(el, state)
+    el.addEventListener('error', state.onError)
+    checkSource(el, state)
+  },
+  updated(el, binding) {
+    const state = states.get(el)
+    if (!state) return
+    state.custom = binding.arg
+    checkSource(el, state)
+  },
+  unmounted(el) {
+    const state = states.get(el)
+    if (state) el.removeEventListener('error', state.onError)
+    states.delete(el)
   }
 }
 

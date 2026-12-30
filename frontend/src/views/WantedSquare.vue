@@ -6,7 +6,7 @@ import { useApiRequest } from '../composables/useApiRequest'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { getPages } from '../utils/pages.js'
 import SectionTabs from '../components/SectionTabs.vue'
-import { formatTime } from '../utils/format'
+import { formatTime, formatBudget } from '../utils/format'
 
 const router = useRouter()
 const user = useCurrentUser()
@@ -97,7 +97,7 @@ onMounted(loadSquare)
           </div>
         </div>
         <div class="wanted-meta">
-          {{ w.userName }} 求购 · 预算 {{ w.maxPrice ? '¥' + w.maxPrice : '不限' }}
+          {{ w.userName }} 求购 · 预算 {{ formatBudget(w.maxPrice) }}
           · {{ formatTime(w.createdAt, 'minute') }}
         </div>
         <div class="wanted-desc" v-if="w.description">{{ w.description }}</div>

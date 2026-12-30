@@ -28,3 +28,8 @@ export function formatTime(t, precision = TIME_PRECISION.second) {
 
 /** 0.4615 → "46%"，管理端统计用。 */
 export const pct = v => `${Math.round((v || 0) * 100)}%`
+
+/** null/undefined mean no budget; zero is a real (free-only) amount. */
+export function formatBudget(value) {
+  return value === null || value === undefined ? '不限' : '¥' + value
+}

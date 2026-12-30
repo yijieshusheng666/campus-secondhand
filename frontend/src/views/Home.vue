@@ -10,6 +10,8 @@ import { useCurrentUser } from '../composables/useCurrentUser'
 import { categoryIcon } from '../icons'
 import { formatTime } from '../utils/format'
 import { useAddressBook } from '../composables/useAddressBook'
+import { isRouteId } from '../utils/sessionPolicy'
+import { goodsImageUrls, purchaseIntent } from '../utils/goodsIntent'
 
 const route = useRoute()
 const router = useRouter()
@@ -34,6 +36,8 @@ const detailVisible = ref(false)
 const detailGoods = ref(null)
 const sellerName = ref('')
 const sellerInfo = ref(null)
+const detailPhotoIndex = ref(0)
+const detailPhotos = computed(() => goodsImageUrls(detailGoods.value))
 
 // 下单弹窗
 const buyVisible = ref(false)
@@ -110,6 +114,7 @@ async function doSearch() {
 
 async function showDetail(goods) {
   detailGoods.value = goods
+  detailPhotoIndex.value = 0
   detailVisible.value = true
   sellerName.value = ''
   sellerInfo.value = null
@@ -128,11 +133,19 @@ async function showDetail(goods) {
 }
 
 // 联系卖家：登录后才能聊，自己发布的宝贝不能聊自己
+function loginForGoods(goods, action) {
+  const intent = purchaseIntent(goods?.id, action)
+  if (!intent) return
+  detailVisible.value = false
+  ElMessage.warning('请先登录')
+  router.push({ path: '/login', query: { redirect: router.resolve({ path: '/', query: intent }).fullPath } })
+}
+
 function contactSeller(goods) {
+  if (!goods || goods.status !== '在售') { ElMessage.warning('当前商品不可联系'); return }
   const user = useCurrentUser()
   if (!user.value) {
-    ElMessage.warning('请先登录')
-    setTimeout(() => router.push('/login'), 800)
+    loginForGoods(goods, 'contact')
     return
   }
   if (user.value.id === goods.userId) {
@@ -149,13 +162,13 @@ function buyFromDetail() {
 }
 
 function openBuy(goods) {
+  if (!goods || goods.status !== '在售') { ElMessage.warning('当前商品不可购买'); return }
   const user = useCurrentUser()
   if (!user.value) {
-    ElMessage.warning('请先登录')
-    router.push('/login')
+    loginForGoods(goods, 'buy')
     return
   }
-  if (!goods || goods.status !== '在售' || goods.userId === user.value.id) { ElMessage.warning('当前商品不可购买'); return }
+  if (goods.userId === user.value.id) { ElMessage.warning('当前商品不可购买'); return }
   buyGoods.value = goods
   selectedAddress.value = null
   buyForm.value = { receiver: '', phone: '', address: '' }
@@ -220,16 +233,29 @@ onMounted(async () => {
 // 从别处带 goodsId 跳过来时（如消息页的宝贝卡片），直接把详情弹窗打开
 async function openFromQuery() {
   const goodsId = route.query.goodsId
-  if (!goodsId) return
+  if (!isRouteId(goodsId)) return
+  const intent = purchaseIntent(goodsId, route.query.action)
   try {
-    const { data } = await api.get(`/goods/${goodsId}`, { silent: true })
-    if (data && data.id) {
-      showDetail(data)
+    const { data } = await api.get('/goods/' + goodsId, { silent: true })
+    if (!data || data.id !== Number(goodsId)) throw new Error('Unavailable goods')
+    if (route.path !== '/' || route.query.goodsId !== goodsId) return
+    // Resume only an authenticated, explicitly requested opening action; never submit an order.
+    if (intent && useCurrentUser().value) {
+      const query = { ...route.query }
+      delete query.goodsId
+      delete query.action
+      await router.replace({ path: '/', query })
+      if (route.path !== '/') return
+      if (intent.action === 'buy') openBuy(data)
+      else contactSeller(data)
+      return
     }
-  } catch (e) {
+    showDetail(data)
+  } catch {
     ElMessage.info('这件宝贝可能已经下架了')
   }
 }
+
 </script>
 
 <template>
@@ -248,13 +274,14 @@ async function openFromQuery() {
     </section>
 
     <!-- 分类胶囊 -->
-    <div class="cate-bar">
-      <div v-for="c in categories" :key="c.name" class="cate-chip" :class="{ active: activeCategory === c.name }"
+    <div class="cate-bar" role="group" aria-label="商品分类">
+      <button v-for="c in categories" :key="c.name" type="button" class="cate-chip"
+        :class="{ active: activeCategory === c.name }" :aria-pressed="activeCategory === c.name"
         @click="selectCategory(c.name)">
-        <img  loading="lazy" v-if="categoryIcon(c.name)" class="cate-icon" :src="categoryIcon(c.name)" :alt="c.name">
-        <span v-else class="cate-emoji">{{ c.emoji }}</span>
+        <img loading="lazy" v-if="categoryIcon(c.name)" class="cate-icon" :src="categoryIcon(c.name)" alt="">
+        <span v-else class="cate-emoji" aria-hidden="true">{{ c.emoji }}</span>
         <span>{{ c.name }}</span>
-      </div>
+      </button>
     </div>
 
     <!-- 搜索链路提示：让"这次是怎么找到的"可见 -->
@@ -271,9 +298,11 @@ async function openFromQuery() {
         :description="keyword.trim() ? '没找到匹配的宝贝，换个说法试试' : '这个分类暂无宝贝，去看看别的吧'" />
       <div class="feed-grid">
         <div v-for="item in goodsList" :key="item.id" class="goods-card">
-          <img v-img-fallback loading="lazy" class="gc-img" :src="item.images?.[0]?.imageUrl" alt="宝贝" @click="showDetail(item)">
+          <button type="button" class="gc-image-button" :aria-label="'查看' + item.title + '的详情'" @click="showDetail(item)">
+            <img v-img-fallback loading="lazy" class="gc-img" :src="goodsImageUrls(item)[0]" alt="">
+          </button>
           <div class="gc-body">
-            <div class="gc-title" @click="showDetail(item)">{{ item.title }}</div>
+            <button type="button" class="gc-title" @click="showDetail(item)">{{ item.title }}</button>
             <div class="gc-tags">
               <span class="gc-tag gc-tag-school">🎓 校园面交</span>
               <span class="gc-tag gc-tag-student">学生自用</span>
@@ -294,7 +323,20 @@ async function openFromQuery() {
   <!-- 宝贝详情 -->
   <el-dialog v-model="detailVisible" title="宝贝详情" width="560px" round>
     <div v-if="detailGoods" class="detail">
-      <img v-img-fallback loading="lazy" class="detail-img" :src="detailGoods.images?.[0]?.imageUrl" alt="宝贝">
+      <div class="detail-gallery">
+        <img v-img-fallback class="detail-img" :src="detailPhotos[detailPhotoIndex]"
+          :alt="detailPhotos.length ? detailGoods.title + '，图片 ' + (detailPhotoIndex + 1) : '暂无商品图片'">
+        <template v-if="detailPhotos.length > 1">
+          <div class="gallery-thumbnails" role="group" aria-label="查看商品图片">
+            <button v-for="(photo, index) in detailPhotos" :key="index" type="button"
+              class="gallery-thumbnail" :aria-pressed="detailPhotoIndex === index"
+              :aria-label="'查看第 ' + (index + 1) + ' 张图片'" @click="detailPhotoIndex = index">
+              <img v-img-fallback :src="photo" alt="">
+            </button>
+          </div>
+          <p class="gallery-position" aria-live="polite">{{ detailPhotoIndex + 1 }} / {{ detailPhotos.length }}</p>
+        </template>
+      </div>
       <div class="detail-info">
         <div class="detail-price">¥<span>{{ detailGoods.price }}</span></div>
         <div class="detail-title">{{ detailGoods.title }}</div>
@@ -361,7 +403,7 @@ async function openFromQuery() {
   <!-- 确认订单 -->
   <el-dialog v-model="buyVisible" title="确认订单" width="520px">
     <div v-if="buyGoods" class="order-goods">
-      <img v-img-fallback loading="lazy" :src="buyGoods.images?.[0]?.imageUrl" alt="宝贝">
+      <img v-img-fallback loading="lazy" :src="goodsImageUrls(buyGoods)[0]" alt="宝贝">
       <div class="order-goods-info">
         <div class="order-goods-title">{{ buyGoods.title }}</div>
         <div class="order-goods-price">¥{{ buyGoods.price }}</div>
@@ -381,9 +423,10 @@ async function openFromQuery() {
     <el-input v-model="buyForm.phone" placeholder="联系电话" style="margin-bottom: 10px" />
     <el-input v-model="buyForm.address" type="textarea" placeholder="详细地址" />
 
+    <p class="order-payment-note">此操作仅创建待付款订单。平台仅支持模拟付款，不发生真实扣款，请在订单有效期内前往「我的订单」完成模拟付款。</p>
     <template #footer>
-      <el-button round @click="buyVisible = false">取消</el-button>
-      <el-button type="primary" round @click="confirmOrder">确认付款</el-button>
+      <el-button round :disabled="buying" @click="buyVisible = false">取消</el-button>
+      <el-button type="primary" round :loading="buying" @click="confirmOrder">创建订单</el-button>
     </template>
   </el-dialog>
 </template>
@@ -475,6 +518,10 @@ async function openFromQuery() {
   transition: all 0.2s;
   user-select: none;
 }
+.cate-chip:focus-visible, .gc-title:focus-visible, .gc-image-button:focus-visible, .gallery-thumbnail:focus-visible {
+  outline: 2px solid #705600;
+  outline-offset: -2px;
+}
 .cate-chip:hover { border-color: #ffd21e; background: #fffbea; }
 .cate-chip.active {
   background: var(--ink-color);
@@ -512,6 +559,16 @@ async function openFromQuery() {
   transform: translateY(-3px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
 }
+.gc-image-button, .gc-title {
+  border: 0;
+  padding: 0;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+.gc-image-button { display: block; }
 .gc-img {
   width: 100%;
   height: 175px;
@@ -550,8 +607,14 @@ async function openFromQuery() {
 
 /* 详情弹窗 */
 .detail { display: flex; gap: 16px; }
-.detail-img { width: 200px; height: 200px; object-fit: cover; border-radius: 12px; flex-shrink: 0; background: #eee; }
-.detail-info { flex: 1; }
+.detail-gallery { width: 200px; flex-shrink: 0; min-width: 0; }
+.detail-img { display: block; width: 100%; height: 200px; object-fit: contain; border-radius: 12px; background: #eee; }
+.gallery-thumbnails { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.gallery-thumbnail { padding: 2px; border-radius: 6px; border: 1px solid #d8d8d8; background: #fff; cursor: pointer; }
+.gallery-thumbnail[aria-pressed="true"] { border: 2px solid #705600; padding: 1px; }
+.gallery-thumbnail img { display: block; width: 46px; height: 46px; object-fit: contain; border-radius: 4px; }
+.gallery-position { margin: 6px 0 0; font-size: 12px; color: #666; text-align: center; }
+.detail-info { flex: 1; min-width: 0; }
 .detail-price { color: var(--price-color); font-size: 16px; font-weight: bold; margin-bottom: 8px; }
 .detail-price span { font-size: 24px; }
 .detail-title { font-size: 17px; font-weight: bold; margin-bottom: 10px; line-height: 1.4; }
@@ -571,6 +634,7 @@ async function openFromQuery() {
 }
 .order-goods img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; }
 .order-goods-title { font-weight: bold; margin-bottom: 6px; }
+.order-payment-note { font-size: 13px; color: #6b5400; line-height: 1.6; }
 .order-goods-price { color: var(--price-color); font-size: 17px; font-weight: bold; }
 .block-title { margin: 14px 0 8px; font-size: 14px; }
 .addr-empty { color: #999; font-size: 13px; margin-bottom: 8px; }
@@ -669,6 +733,7 @@ async function openFromQuery() {
 
   /* 详情弹窗：左图右文改成上图下文 */
   .detail { flex-direction: column; gap: 12px; }
+  .detail-gallery { width: 100%; }
   .detail-img {
     width: 100%;
     height: auto;

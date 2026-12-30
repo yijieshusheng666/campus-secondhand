@@ -6,6 +6,7 @@ import { useApiRequest } from '../composables/useApiRequest'
 import request, { AI_TIMEOUT } from '../api'
 import { categories, loadCategories } from '../categories'
 import { useCurrentUser } from '../composables/useCurrentUser'
+import { IMAGE_TYPES, MAX_IMAGE_COUNT, validateGoodsImages } from '../utils/goodsUploads'
 
 const router = useRouter()
 
@@ -117,21 +118,33 @@ onMounted(async () => {
   }
 })
 
-const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif' }
-function onChange(file, list) {
-  const total = list.reduce((sum, item) => sum + (item.raw?.size || 0), 0)
-  if (!file.raw || !IMAGE_TYPES[file.raw.type] || file.size > 5 * 1024 * 1024 || total > 9.5 * 1024 * 1024 || list.length > 6) {
-    ElMessage.warning('仅支持 JPEG、PNG、GIF；最多6张，每张不超过5MB，总计不超过9.5MB')
-    fileList.value = list.filter(f => f.uid !== file.uid)
+const IMAGE_WARNING = '仅支持非空 JPEG、PNG、GIF；最多6张，每张不超过5MB，总计不超过9.5MB'
+const warnedFiles = new WeakSet()
+
+function onChange(_file, list) {
+  const { accepted, rejected } = validateGoodsImages(list)
+  if (!rejected.length) return
+  fileList.value = accepted
+  let warn = false
+  for (const file of rejected) {
+    if (warnedFiles.has(file)) continue
+    warnedFiles.add(file)
+    warn = true
+    if (file.url?.startsWith('blob:')) URL.revokeObjectURL(file.url)
   }
+  if (warn) ElMessage.warning(IMAGE_WARNING)
 }
 
 function onExceed() {
-  ElMessage.warning('最多上传6张图片')
+  ElMessage.warning('最多上传6张图片，请减少本次选择的图片数量或先移除旧图')
 }
 
 async function onPublish() {
   if (submitting.value) return
+  if (validateGoodsImages(fileList.value).rejected.length) {
+    ElMessage.warning(IMAGE_WARNING)
+    return
+  }
   // 价格必须显式判空，不能写 !form.price：输入框是 :min="0"（允许填 0 表示赠送），
   // 而 !0 为真，会把「0 元赠送」误判成「没填价格」直接拦下。
   const priceMissing = form.price === null || form.price === undefined || form.price === ''
@@ -243,13 +256,16 @@ async function onPublish() {
             v-model:file-list="fileList"
             list-type="picture-card"
             :auto-upload="false"
+            multiple
+            :disabled="submitting"
             accept="image/jpeg,image/png,image/gif"
-            :limit="6"
+            :limit="MAX_IMAGE_COUNT"
             :on-change="onChange"
             :on-exceed="onExceed"
           >
             <el-icon size="20"><span style="font-size: 22px">+</span></el-icon>
           </el-upload>
+          <div class="field-tip">可同时选择多张 JPEG、PNG、GIF 图片；每张不超过5MB，总计不超过9.5MB。第一张为封面图。</div>
           <!-- A3：交给多模态模型看图预填标题/分类/成色 -->
           <div class="ai-upload-row">
             <el-button size="small" :loading="recognizing" @click="recognizeImage">

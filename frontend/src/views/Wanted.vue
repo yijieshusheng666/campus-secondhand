@@ -6,7 +6,7 @@ import { useApiRequest } from '../composables/useApiRequest'
 import { categories as categoryList, loadCategories } from '../categories'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import SectionTabs from '../components/SectionTabs.vue'
-import { formatTime } from '../utils/format'
+import { formatTime, formatBudget } from '../utils/format'
 
 const router = useRouter()
 const user = useCurrentUser()
@@ -112,7 +112,9 @@ async function findMatches(wanted) {
 
 async function closeWanted(wanted) {
   try {
-    await ElMessageBox.confirm('关闭后不再参与撮合，确定吗？', '关闭求购', { type: 'warning' })
+    await ElMessageBox.confirm('关闭后不再参与撮合，确定吗？', '关闭求购', {
+      type: 'warning', confirmButtonText: '确认关闭', cancelButtonText: '取消'
+    })
   } catch {
     return
   }
@@ -198,7 +200,7 @@ onMounted(() => {
           <el-tag size="small" :type="w.status === '进行中' ? 'success' : 'info'">{{ w.status }}</el-tag>
         </div>
         <div class="wanted-meta">
-          {{ w.category || '不限分类' }} · 预算 {{ w.maxPrice ? '¥' + w.maxPrice : '不限' }}
+          {{ w.category || '不限分类' }} · 预算 {{ formatBudget(w.maxPrice) }}
           · {{ formatTime(w.createdAt, 'minute') }}
         </div>
         <div class="wanted-desc" v-if="w.description">{{ w.description }}</div>
