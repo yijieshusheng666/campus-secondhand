@@ -102,10 +102,11 @@ def main():
         args={"headless":True}
         if os.environ.get("CHROME_PATH"):args["executable_path"]=os.environ["CHROME_PATH"]
         browser=p.chromium.launch(**args)
-        contexts=[browser.new_context(viewport={"width":1440,"height":980}) for _ in range(4)]
-        b,s,a,g=[c.new_page() for c in contexts]
+        contexts=[browser.new_context(viewport={"width":1440,"height":980}) for _ in range(3)]
+        b,s,a=[c.new_page() for c in contexts]
+        guest=p.request.new_context()
         errors=[]
-        for page in (b,s,a,g):page.on("pageerror",lambda e:errors.append(str(e)))
+        for page in (b,s,a):page.on("pageerror",lambda e:errors.append(str(e)))
         try:
             h.register(b,"B");h.register(s,"S");h.login(a,h.ADMIN,h.ADMIN_PASSWORD)
             for key in TITLES:publish(s,a,key)
@@ -121,9 +122,9 @@ def main():
             assert rr.value.status==409 and rr.value.json()["code"]=="SELLER_UNAVAILABLE"
             expect(stale).not_to_be_visible()
             passed("actual admin suspension revokes seller session; already-open checkout denied and refreshed")
-            assert g.context.request.get(BASE+f"/api/goods/{ids['fresh']}").status==404
-            search(g,"fresh",False)
-            ordinary=g.context.request.get(BASE+"/api/goods",params={"keyword":TITLES["fresh"]}).json()
+            assert guest.get(BASE+f"/api/goods/{ids['fresh']}").status==404
+            search(b,"fresh",False)
+            ordinary=guest.get(BASE+"/api/goods",params={"keyword":TITLES["fresh"]}).json()
             assert all(x["id"]!=ids["fresh"] for x in ordinary)
             j=mutation(b,"POST","/orders",{"goodsId":ids["fresh"],"receiver":"合成测试","phone":"123456","address":"合成"},(409,))
             assert j["code"]=="SELLER_UNAVAILABLE"
@@ -161,7 +162,9 @@ def main():
             passed("re-enable restores legitimate stock; historic refund and new valid trade both work")
             assert not errors,errors
             passed("no uncaught browser exceptions")
-        finally:browser.close()
+        finally:
+            guest.dispose()
+            browser.close()
 
 if __name__=="__main__":
     main()

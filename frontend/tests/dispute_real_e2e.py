@@ -12,6 +12,7 @@ import secrets
 import struct
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright, expect
@@ -160,18 +161,27 @@ def main():
         if os.environ.get("CHROME_PATH"):
             args["executable_path"] = os.environ["CHROME_PATH"]
         browser = playwright.chromium.launch(**args)
-        contexts = [browser.new_context(viewport={"width":1440,"height":980}) for _ in range(4)]
-        buyer, seller, stranger, admin = [c.new_page() for c in contexts]
+        contexts = [browser.new_context(viewport={"width":1440,"height":980}) for _ in range(3)]
+        buyer, seller, admin = [c.new_page() for c in contexts]
+        # Outsider assertions are real authenticated same-origin HTTP calls, not
+        # UI interactions. Keep their separate cookie jar without a fourth renderer.
+        outsider_request = playwright.request.new_context()
+        stranger = SimpleNamespace(context=SimpleNamespace(request=outsider_request))
         errors = []
-        for page in [buyer, seller, stranger, admin]:
+        for page in [buyer, seller, admin]:
             page.set_default_timeout(15000)
             page.on("pageerror", lambda e: errors.append(str(e)))
         try:
             register(buyer, "B")
             register(seller, "S")
-            register(stranger, "X")
+            stuid=PREFIX+"X"
+            registration=outsider_request.post(BASE+"/api/register",form={"username":stuid,"stuid":stuid,"password":PASSWORD},headers={"X-CSRF-Guard":"1"})
+            assert registration.ok and registration.json()["success"]
+            outsider_login=outsider_request.post(BASE+"/api/login",form={"stuid":stuid,"password":PASSWORD},headers={"X-CSRF-Guard":"1"})
+            assert outsider_login.ok and outsider_login.json()["success"]
+            assert outsider_request.get(BASE+"/api/auth/me").ok
             login(admin, ADMIN, ADMIN_PASSWORD)
-            checked("actual browser 3 synthetic accounts and admin authentication")
+            checked("actual browser buyer/seller/admin and separately authenticated outsider HTTP context")
             goto(seller, "/publish")
             seller.get_by_placeholder("请输入商品名称").fill(TITLE)
             seller.get_by_placeholder("请输入出售价格").fill("12.34")
@@ -188,23 +198,23 @@ def main():
             confirm(admin)
             expect(r).to_contain_text("在售")
             checked("real publish and moderation")
-            card(stranger)
+            card(buyer)
             checked("first real search immediately after approval ranks exact live catalog title without index wait")
             # Input length validation uses Unicode code points across the UI and both real endpoints.
-            goto(stranger, "/")
+            goto(buyer, "/")
             search_calls = []
             def record_search(req):
                 if "/api/ai/search?" in req.url or ("/api/goods?" in req.url and "keyword=" in req.url):
                     search_calls.append(req.url)
-            stranger.on("request", record_search)
-            search = stranger.get_by_placeholder("搜校园好物，比如 MacBook、高数书")
+            buyer.on("request", record_search)
+            search = buyer.get_by_placeholder("搜校园好物，比如 MacBook、高数书")
             search.fill("😀" * 501)
-            button(stranger, "搜一搜").click()
-            expect(stranger.locator(".search-alert")).to_contain_text("500")
-            expect(stranger.get_by_text("没找到匹配的宝贝，换个说法试试")).to_have_count(0)
-            stranger.wait_for_timeout(200)
+            button(buyer, "搜一搜").click()
+            expect(buyer.locator(".search-alert")).to_contain_text("500")
+            expect(buyer.get_by_text("没找到匹配的宝贝，换个说法试试")).to_have_count(0)
+            buyer.wait_for_timeout(200)
             assert not search_calls, "Overlength input must not make AI or keyword HTTP requests"
-            stranger.remove_listener("request", record_search)
+            buyer.remove_listener("request", record_search)
             for endpoint in ("/api/ai/search", "/api/goods"):
                 valid = stranger.context.request.get(BASE + endpoint, params={"keyword":"😀" * 500})
                 assert valid.status == 200, (endpoint, valid.status)
@@ -295,7 +305,7 @@ def main():
             post_ok(admin,f"/api/disputes/{dispute_id}/rule",lambda:(ar.get_by_role("button",name="支持买家 · 模拟退款").click(),confirm(admin)))
             # Immediately query through another actual user's Chromium context;
             # no polling, sleeping or second search to hide an unsettled index.
-            card(stranger)
+            card(buyer)
             checked("first search immediately after adjudicated simulated refund sees exact current live item")
             expect(admin.locator(".done-card").filter(has_text=TITLE)).to_be_visible()
             expect(order_row(buyer)).to_contain_text("已退款")
@@ -320,6 +330,7 @@ def main():
             assert not errors, errors
             checked("no unhandled browser exceptions")
         finally:
+            outsider_request.dispose()
             browser.close()
 
 
