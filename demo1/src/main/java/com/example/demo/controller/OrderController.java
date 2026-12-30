@@ -8,6 +8,7 @@ import java.util.Map;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,6 +28,7 @@ import com.example.demo.mapper.UserMapper;
 import com.example.demo.service.OrderStateMachine;
 import com.example.demo.service.OrderLifecycle;
 import com.example.demo.service.OrderPrivacy;
+import com.example.demo.service.TradeUserLocks;
 import com.example.demo.mapper.OrderEventMapper;
 import com.example.demo.web.PageBounds;
 import com.example.demo.web.ApiResponses;
@@ -51,7 +53,7 @@ public class OrderController {
 
     // 创建订单：保存订单快照并预订商品。买家取自 token，不再读 body 里的 buyerId
     @PostMapping
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     public ResponseEntity<?> create(@RequestBody Map<String, Object> body) {
         Long goodsId = RequestUtils.longOf(body, "goodsId");
         Long buyerId = AuthContext.requireUserId();
@@ -66,15 +68,23 @@ public class OrderController {
         }
 
         if(!privacy.configured()) return ResponseEntity.status(503).body(ApiResponses.fail("订单隐私保护暂未配置"));
-        User buyer = userMapper.findByIdForUpdate(buyerId);
-        if (buyer == null || !buyer.getEnabled()) return ResponseEntity.status(403).body(ApiResponses.fail("账号不可用"));
-        // Lock the buyer before checking their active reservations, also when the requested goods differ.
+        // Owner is immutable: lookup cheaply, lock buyer/seller ascending before goods.
+        // READ_COMMITTED is important: the pending count and goods reread after locking
+        // see committed updates, not a stale snapshot established by the owner lookup.
+        Long sellerId=goodsMapper.findSellerId(goodsId);
+        if(sellerId==null) return ResponseEntity.badRequest().body(ApiResponses.fail("商品不存在"));
+        if(buyerId.equals(sellerId)) return ResponseEntity.badRequest().body(ApiResponses.fail("不能给自己的商品下单"));
+        Map<Long,User> parties=TradeUserLocks.lock(userMapper,buyerId,sellerId);
+        User buyer=parties.get(buyerId);
+        if(!TradeUserLocks.enabled(buyer)) return ResponseEntity.status(403).body(ApiResponses.fail("账号不可用"));
+        if(!TradeUserLocks.enabled(parties.get(sellerId))) return sellerUnavailable();
+        // Buyer row serializes reservation count across different goods; RC gives a current count.
         if (orderMapper.countRecentPendingByBuyer(buyerId) >= 5)
             return ResponseEntity.status(429).body(ApiResponses.fail("待付款订单过多，请先处理已有订单"));
         goodsMapper.lockById(goodsId);
         Goods goods = goodsMapper.findById(goodsId);
-        if (goods == null) {
-            return ResponseEntity.badRequest().body(ApiResponses.fail("商品不存在"));
+        if (goods == null || !sellerId.equals(goods.getUserId())) {
+            return ResponseEntity.status(409).body(ApiResponses.fail("商品状态已变化，请刷新后重试"));
         }
         // 买家不能给自己的商品下单。买家身份现在来自 token，这条校验才真正拦得住人
         if (buyerId.equals(goods.getUserId())) {
@@ -149,15 +159,11 @@ public class OrderController {
      * 退款或取消后商品自动重新上架。
      */
     @PutMapping("/{id}/status")
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     public ResponseEntity<?> updateStatus(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        Order order = orderMapper.findByIdForUpdate(id);
-        if (order == null) {
-            return ResponseEntity.notFound().build();
-        }
-
         Long actorId=AuthContext.requireUserId();
-        if (!actorId.equals(order.getBuyerId())&&!actorId.equals(order.getSellerId())&&!AuthContext.isAdmin())
+        Order observed=orderMapper.findById(id);
+        if(observed==null||(!actorId.equals(observed.getBuyerId())&&!actorId.equals(observed.getSellerId())&&!AuthContext.isAdmin()))
             return ResponseEntity.notFound().build();
         String target = RequestUtils.textOf(body, "status");
         if (target.isEmpty()) {
@@ -166,6 +172,17 @@ public class OrderController {
         if (!OrderStateMachine.isKnown(target)) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("未知的订单状态：" + target));
         }
+
+        // Only initial payment creates a simulated paid obligation. Refund rejection/
+        // arbitration restores an existing obligation and must not be mistaken for new payment.
+        Map<Long,User> paymentParties=Map.of();
+        if(OrderStateMachine.PENDING_PAY.equals(observed.getStatus()) &&
+                OrderStateMachine.PAID.equals(target) && actorId.equals(observed.getBuyerId())) {
+            paymentParties=TradeUserLocks.lock(userMapper,observed.getBuyerId(),observed.getSellerId());
+        }
+        Order order=orderMapper.findByIdForUpdate(id);
+        if(order==null||(!actorId.equals(order.getBuyerId())&&!actorId.equals(order.getSellerId())&&!AuthContext.isAdmin()))
+            return ResponseEntity.notFound().build();
 
         String current = order.getStatus();
         if (!OrderStateMachine.canTransfer(current, target)) {
@@ -201,8 +218,13 @@ public class OrderController {
 
         if (OrderStateMachine.DISPUTED.equals(target) || OrderStateMachine.DISPUTED.equals(current))
             return ResponseEntity.status(409).body(ApiResponses.fail("请通过纠纷接口处理仲裁"));
-        if (OrderStateMachine.PENDING_PAY.equals(current)&&OrderStateMachine.PAID.equals(target)&&OrderLifecycle.expired(order,LocalDateTime.now()))
-            return ResponseEntity.status(409).body(ApiResponses.fail("订单已超时，请重新下单"));
+        if (OrderStateMachine.PENDING_PAY.equals(current)&&OrderStateMachine.PAID.equals(target)) {
+            if(!TradeUserLocks.enabled(paymentParties.get(order.getBuyerId())))
+                return ResponseEntity.status(403).body(ApiResponses.fail("账号不可用"));
+            if(!TradeUserLocks.enabled(paymentParties.get(order.getSellerId()))) return sellerUnavailable();
+            if(OrderLifecycle.expired(order,LocalDateTime.now()))
+                return ResponseEntity.status(409).body(ApiResponses.fail("订单已超时，请重新下单"));
+        }
         if(OrderStateMachine.REFUNDING.equals(current)&&(OrderStateMachine.PAID.equals(target)||OrderStateMachine.SHIPPED.equals(target))
             &&!java.util.Objects.equals(order.getRefundOriginStatus(),target))
             return ResponseEntity.status(409).body(ApiResponses.fail("请恢复原履约状态；历史未知订单请人工处理"));
@@ -218,4 +240,10 @@ public class OrderController {
         return ResponseEntity.ok(ApiResponses.ok(
                 "订单状态已更新为「" + target + "」", extras));
     }
+    private ResponseEntity<Map<String,Object>> sellerUnavailable() {
+        Map<String,Object> body=ApiResponses.fail("卖家账号暂不可交易，无法下单或模拟付款；已有待付款订单可取消");
+        body.put("code","SELLER_UNAVAILABLE");
+        return ResponseEntity.status(409).body(body);
+    }
+
 }

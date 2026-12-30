@@ -16,6 +16,10 @@ public interface GoodsIndexOutboxMapper {
             + "ON DUPLICATE KEY UPDATE version=version+1,attempts=0,available_at=NOW(6)")
     int enqueueCategory(@Param("category") String category);
 
+    @Insert("INSERT INTO goods_index_outbox(goods_id,available_at) SELECT id,NOW(6) FROM goods WHERE user_id=#{sellerId} AND status='在售' "
+            + "ON DUPLICATE KEY UPDATE version=version+1,attempts=0,available_at=NOW(6)")
+    int enqueueSeller(@Param("sellerId") Long sellerId);
+
     @Select("SELECT goods_id AS goodsId,version,attempts FROM goods_index_outbox WHERE available_at<=NOW(6) "
             + "ORDER BY available_at,goods_id LIMIT 20")
     List<Entry> findDue();

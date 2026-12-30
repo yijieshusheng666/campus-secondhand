@@ -14,8 +14,11 @@
     <select id="findByIdForUpdate" resultType="com.example.demo.entity.Order">
         SELECT <include refid="cols"/> FROM orders WHERE id = #{id} FOR UPDATE
     </select>
-    <select id="expiredPendingIds" resultType="long">
-        SELECT id FROM orders WHERE status = '待付款' AND created_at &lt;= #{cutoff} ORDER BY id LIMIT 100
+    <select id="pendingIdsToReconcile" resultType="long">
+        SELECT id FROM orders WHERE status = '待付款'
+          AND (created_at &lt;= #{cutoff} OR NOT EXISTS (
+            SELECT 1 FROM users seller WHERE seller.id=orders.seller_id AND seller.enabled=TRUE))
+          ORDER BY id LIMIT 100
     </select>
 
 
@@ -23,13 +26,15 @@
 
     <select id="findBuyerPage" resultType="com.example.demo.entity.Order">
         SELECT <include refid="cols"/>,
-          EXISTS(SELECT 1 FROM disputes d WHERE d.order_id=orders.id) AS has_dispute
+          EXISTS(SELECT 1 FROM disputes d WHERE d.order_id=orders.id) AS has_dispute,
+          EXISTS(SELECT 1 FROM users seller WHERE seller.id=orders.seller_id AND seller.enabled=TRUE) AS seller_available
         FROM orders WHERE buyer_id=#{buyerId}
         ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
     </select>
     <select id="findSellerPage" resultType="com.example.demo.entity.Order">
         SELECT <include refid="cols"/>,
-          EXISTS(SELECT 1 FROM disputes d WHERE d.order_id=orders.id) AS has_dispute
+          EXISTS(SELECT 1 FROM disputes d WHERE d.order_id=orders.id) AS has_dispute,
+          EXISTS(SELECT 1 FROM users seller WHERE seller.id=orders.seller_id AND seller.enabled=TRUE) AS seller_available
         FROM orders WHERE seller_id=#{sellerId}
         ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
     </select>

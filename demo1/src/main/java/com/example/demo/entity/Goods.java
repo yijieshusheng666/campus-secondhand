@@ -29,6 +29,16 @@ public class Goods {
 
     private String status = STATUS_ON_SALE;
 
+    // Read-only seller eligibility from the authoritative user row. Unknown is not public.
+    private Boolean sellerEnabled;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public Boolean getSellerEnabled() { return sellerEnabled; }
+    public void setSellerEnabled(Boolean value) { sellerEnabled = value; }
+    public boolean isPubliclyPurchasable() {
+        return STATUS_ON_SALE.equals(getStatus()) && Boolean.TRUE.equals(sellerEnabled);
+    }
+
     // C2 校园场景：教材类商品关联的课程号 / 课程名，用于按课程找教材
     private String courseCode;
 

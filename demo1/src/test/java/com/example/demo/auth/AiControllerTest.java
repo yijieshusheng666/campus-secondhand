@@ -41,10 +41,10 @@ class AiControllerTest {
 
     @Test void contextUsesAuthenticatedUserAndMinimalFieldsEvenWhenClientSuppliesFakeContext() {
         AuthContext.set(new AuthUser(42L, "user"));
-        Goods own = new Goods();
+        Goods own = new Goods(); own.setSellerEnabled(true);
         own.setId(3L); own.setUserId(42L); own.setTitle("教材"); own.setStatus(Goods.STATUS_ON_SALE);
         own.setPrice(BigDecimal.TEN);
-        Goods other = new Goods();
+        Goods other = new Goods(); other.setSellerEnabled(true);
         other.setId(99L); other.setUserId(999L); other.setTitle("OTHER_PRIVATE");
         Order bought = new Order();
         bought.setId(7L); bought.setBuyerId(42L); bought.setSellerId(23L);
@@ -116,10 +116,10 @@ class AiControllerTest {
     }
 
     @Test void pricingReadsBoundedCandidatesAndRedactsSoldDetails() {
-        Goods listed = new Goods();
+        Goods listed = new Goods(); listed.setSellerEnabled(true);
         listed.setId(1L); listed.setTitle("耳机"); listed.setCategory("电子"); listed.setPrice(BigDecimal.TEN);
         listed.setStatus(Goods.STATUS_ON_SALE);
-        Goods sold = new Goods();
+        Goods sold = new Goods(); sold.setSellerEnabled(true);
         sold.setId(2L); sold.setTitle("PRIVATE_SOLD 耳机"); sold.setCategory("电子");
         sold.setPrice(BigDecimal.valueOf(30)); sold.setStatus(Goods.STATUS_SOLD);
         when(ai.searchDetailed("耳机", 24, 0.0)).thenReturn(new AiClient.SearchResult(List.of(), "unavailable"));
@@ -138,9 +138,9 @@ class AiControllerTest {
     }
 
     @Test void searchRankedUnionFiltersNonPublicAndCannotSuppressDbMatch() {
-        Goods exact = new Goods(); exact.setId(3L); exact.setStatus(Goods.STATUS_ON_SALE);
-        Goods active = new Goods(); active.setId(1L); active.setStatus(Goods.STATUS_ON_SALE);
-        Goods pending = new Goods(); pending.setId(2L); pending.setStatus(Goods.STATUS_PENDING);
+        Goods exact = new Goods(); exact.setSellerEnabled(true); exact.setId(3L); exact.setStatus(Goods.STATUS_ON_SALE);
+        Goods active = new Goods(); active.setSellerEnabled(true); active.setId(1L); active.setStatus(Goods.STATUS_ON_SALE);
+        Goods pending = new Goods(); pending.setSellerEnabled(true); pending.setId(2L); pending.setStatus(Goods.STATUS_PENDING);
         when(ai.searchDetailed(eq("test"), eq(36), isNull())).thenReturn(
                 new AiClient.SearchResult(List.of(Map.of("goodsId", 1L, "score", 0.9),
                         Map.of("goodsId", 1L, "score", 0.8),
@@ -158,7 +158,7 @@ class AiControllerTest {
     }
 
     @Test void unavailableAiStillReturnsRankedDbPageAndValidatesUnicodeLimit() {
-        Goods item = new Goods(); item.setId(42L); item.setStatus(Goods.STATUS_ON_SALE);
+        Goods item = new Goods(); item.setSellerEnabled(true); item.setId(42L); item.setStatus(Goods.STATUS_ON_SALE);
         when(ai.searchDetailed("查询",3,null)).thenReturn(new AiClient.SearchResult(List.of(),"unavailable"));
         when(goods.findPublicSearchPage(null,"查询",null,List.of(),2,1L)).thenReturn(List.of(item));
         Map<?,?> result = (Map<?,?>)controller.semanticSearch("查询",null,null,1,2).getBody();

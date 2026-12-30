@@ -20,7 +20,7 @@ class AiIndexRebuildServiceTest {
         PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
         var txStatus = new SimpleTransactionStatus();
         Object lock = new Object();
-        Goods row = new Goods();
+        Goods row = new Goods(); row.setSellerEnabled(true);
         row.setId(7L); row.setTitle("商品"); row.setPrice(BigDecimal.TEN); row.setStatus(Goods.STATUS_ON_SALE);
         when(ai.indexMutationLock()).thenReturn(lock);
         when(tx.getTransaction(any(TransactionDefinition.class))).thenAnswer(invocation -> {

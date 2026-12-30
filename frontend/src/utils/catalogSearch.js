@@ -13,7 +13,7 @@ export function mergeCatalogPages(current, rows, category = null) {
   const goods = new Map()
   for (const row of [...current, ...rows]) {
     if (!row || row.id == null) continue
-    if (row.status !== '在售' || (category && row.category !== category)) {
+    if (row.status !== '在售' || row.publiclyPurchasable === false || (category && row.category !== category)) {
       goods.delete(row.id)
       continue
     }

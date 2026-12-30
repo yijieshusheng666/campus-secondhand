@@ -110,6 +110,11 @@ async function submitDispute() {
 }
 
 async function handleAction(order, action) {
+  if (action.status === '待发货' && order.paymentBlockReason) {
+    ElMessage.warning(order.paymentBlockReason)
+    await loadOrders()
+    return
+  }
   if (action.status === '待发货' && paymentExpired(order)) {
     ElMessage.warning('订单支付预留时间已结束，请刷新订单状态后重新下单')
     await loadOrders()
@@ -217,7 +222,8 @@ onBeforeUnmount(() => { if (paymentTimer) clearInterval(paymentTimer) })
         </div>
         <div v-if="order.status === '待付款'" class="payment-deadline">
           <span>模拟付款截止：{{ formatTime(order.expiresAt) || '待查询' }}（服务器时间）</span>
-          <strong v-if="remainingSeconds(order) !== null && !paymentExpired(order)">剩余 {{ paymentCountdown(remainingSeconds(order)) }}</strong>
+          <strong v-if="order.paymentBlockReason" role="status">{{ order.paymentBlockReason }}</strong>
+          <strong v-else-if="remainingSeconds(order) !== null && !paymentExpired(order)">剩余 {{ paymentCountdown(remainingSeconds(order)) }}</strong>
           <span v-else-if="paymentExpired(order)" role="status">预留时间已结束，订单最终状态以服务器为准，请刷新状态。</span>
         </div>
         <div class="order-footer">
@@ -231,7 +237,10 @@ onBeforeUnmount(() => { if (paymentTimer) clearInterval(paymentTimer) })
               @click="handleAction(order, a)">
               <img  loading="lazy" v-if="actionIcon(a.label)" class="btn-icon" :src="actionIcon(a.label)" alt="">{{ a.label }}
             </el-button>
-            <span v-if="order.status === '退款中'" class="order-hint">等待卖家处理退款</span>
+            <span v-if="['待发货','已发货','退款中'].includes(order.status) && order.sellerAvailable === false" class="order-hint">
+              卖家账号当前不可交易；已有订单的退款及平台介入权益仍然保留。
+            </span>
+            <span v-if="order.status === '退款中' && order.sellerAvailable !== false" class="order-hint">等待卖家处理退款</span>
             <span v-if="order.status === '仲裁中'" class="order-hint">平台处理中，模拟交易状态被冻结</span>
             <el-button v-if="order.hasDispute || order.status === '仲裁中'" size="small" plain type="warning"
               @click="openEvidence(order)">纠纷记录与举证</el-button>

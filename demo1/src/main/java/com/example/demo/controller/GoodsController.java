@@ -113,7 +113,7 @@ public class GoodsController {
         if (goods == null) {
             return ResponseEntity.notFound().build();
         }
-        if (!Goods.STATUS_ON_SALE.equals(goods.getStatus()) && !AuthContext.isAdmin()
+        if (!goods.isPubliclyPurchasable() && !AuthContext.isAdmin()
             && !java.util.Objects.equals(AuthContext.userIdOrNull(), goods.getUserId())) {
             // Order parties have an immutable order snapshot; unpublished edits remain private.
             return ResponseEntity.notFound().build();

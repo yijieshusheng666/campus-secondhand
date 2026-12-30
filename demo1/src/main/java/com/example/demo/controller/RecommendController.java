@@ -51,7 +51,7 @@ public class RecommendController {
 
         for (Goods goods : allGoods) {
             // 只有在售商品才会被推荐（待审核 / 已下架 / 未通过 / 已售都不展示）
-            if (!Goods.STATUS_ON_SALE.equals(goods.getStatus())) continue;
+            if (!AiGoodsCandidates.listed(goods)) continue;
             int score = 0;
             String title = goods.getTitle() != null ? goods.getTitle() : "";
             String category = goods.getCategory() != null ? goods.getCategory() : "";

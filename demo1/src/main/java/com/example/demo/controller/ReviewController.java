@@ -168,7 +168,7 @@ public class ReviewController {
     @GetMapping("/goods/{goodsId}")
     public ResponseEntity<?> byGoods(@PathVariable Long goodsId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size) {
         Goods goods=goodsMapper.findById(goodsId);
-        if(goods==null||(!Goods.STATUS_ON_SALE.equals(goods.getStatus())&&!AuthContext.isAdmin()
+        if(goods==null||(!goods.isPubliclyPurchasable()&&!AuthContext.isAdmin()
               &&!java.util.Objects.equals(AuthContext.userIdOrNull(),goods.getUserId())
               &&!orderMapper.existsParticipant(goodsId,AuthContext.userIdOrNull())))
             return ResponseEntity.notFound().build();

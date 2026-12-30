@@ -31,6 +31,7 @@ import com.example.demo.mapper.AuthSessionMapper;
 import com.example.demo.service.IdentityPrivacy;
 import com.example.demo.service.IdentityInput;
 import com.example.demo.service.OrderStateMachine;
+import com.example.demo.service.TradeUserLocks;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
 
@@ -140,23 +141,33 @@ public class AdminManageController {
                 "admin".equals(role) ? "已设为管理员" : "已设为普通用户"));
     }
 
-    /** 启用 / 禁用账号：禁用后无法登录，已签发的 token 也会在拦截器里失效。 */
+    /** Seller eligibility changes in the same transaction as account and session state.
+     * Keep stock, audit decisions and historic orders intact; reconcile the AI index asynchronously. */
     @PutMapping("/users/{id}/status")
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public ResponseEntity<?> changeEnabled(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        if (!activeAdminLocked()) return forbidden();
-        if (id.equals(AuthContext.requireUserId())) {
+        if (!AuthContext.isAdmin()) return forbidden();
+        Long actor=AuthContext.requireUserId();
+        if (id.equals(actor)) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("不能禁用当前登录的管理员账号"));
         }
-        User user = userMapper.findByIdForUpdate(id);
+        if (!(body.get("enabled") instanceof Boolean)) return ResponseEntity.badRequest().body(ApiResponses.fail("请选择账号状态"));
+        // Lock actor and target in the same order as purchase/payment. An active
+        // actor cannot disable themselves; concurrent mutual disables cannot leave zero active admins.
+        Map<Long,User> locked=TradeUserLocks.lock(userMapper,actor,id);
+        User administrator=locked.get(actor);
+        if(!TradeUserLocks.enabled(administrator)||!"admin".equals(administrator.getRole())) return forbidden();
+        User user=locked.get(id);
         if (user == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("用户不存在"));
         }
-        if (!(body.get("enabled") instanceof Boolean)) return ResponseEntity.badRequest().body(ApiResponses.fail("请选择账号状态"));
         boolean enabled=boolOf(body.get("enabled"));
+        boolean changed=enabled!=TradeUserLocks.enabled(user);
         userMapper.updateEnabled(id,enabled);
         sessions.deleteByUserId(id);
-        return ResponseEntity.ok(ApiResponses.ok(enabled ? "账号已启用" : "账号已禁用"));
+        if(changed) index.enqueueSeller(id);
+        return ResponseEntity.ok(ApiResponses.ok(enabled ? "账号已启用，合法在售商品恢复交易资格" :
+                "账号已禁用，暂停该卖家新交易；已有订单记录和售后权益保留"));
     }
 
     /** Temporary strong password; must be changed after first login. */

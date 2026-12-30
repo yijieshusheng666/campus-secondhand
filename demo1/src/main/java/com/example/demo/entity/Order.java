@@ -27,6 +27,13 @@ public class Order {
     private int shippingDataVersion;
     // Computed by participant list queries; never accepted from request bodies.
     private boolean hasDispute;
+    private Boolean sellerAvailable;
+    public Boolean getSellerAvailable(){return sellerAvailable;}
+    public void setSellerAvailable(Boolean value){sellerAvailable=value;}
+    public String getPaymentBlockReason(){
+        return OrderStateMachine.PENDING_PAY.equals(status)&&Boolean.FALSE.equals(sellerAvailable)
+                ? "卖家账号暂不可交易，无法模拟付款，可取消订单或等待系统释放预订" : null;
+    }
 
     public boolean isHasDispute(){return hasDispute;}
     public void setHasDispute(boolean value){hasDispute=value;}
@@ -102,7 +109,8 @@ public class Order {
     public List<Map<String, String>> getNextActions() {
         List<Map<String,String>> actions=OrderStateMachine.nextActions(status);
         if(OrderStateMachine.PENDING_PAY.equals(status)
-            && com.example.demo.service.OrderLifecycle.expired(this,LocalDateTime.now()))
+            && (Boolean.FALSE.equals(sellerAvailable)
+                || com.example.demo.service.OrderLifecycle.expired(this,LocalDateTime.now())))
             return actions.stream().filter(a->!OrderStateMachine.PAID.equals(a.get("status"))).toList();
         if(OrderStateMachine.REFUNDING.equals(status))
             return actions.stream().filter(a->!java.util.Set.of(OrderStateMachine.PAID,OrderStateMachine.SHIPPED).contains(a.get("status"))

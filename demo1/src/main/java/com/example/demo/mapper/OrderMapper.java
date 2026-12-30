@@ -14,7 +14,7 @@ public interface OrderMapper {
 
     Order findByIdForUpdate(@Param("id") Long id);
 
-    List<Long> expiredPendingIds(@Param("cutoff") java.time.LocalDateTime cutoff);
+    List<Long> pendingIdsToReconcile(@Param("cutoff") java.time.LocalDateTime cutoff);
 
     @Deprecated default List<Order> findByBuyerId(Long buyerId){return findBuyerPage(buyerId,100,0); }
 

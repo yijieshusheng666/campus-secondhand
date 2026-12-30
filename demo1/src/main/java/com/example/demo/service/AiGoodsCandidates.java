@@ -15,10 +15,10 @@ public final class AiGoodsCandidates {
     private AiGoodsCandidates() { }
 
     public static boolean listed(Goods g) {
-        return g != null && Goods.STATUS_ON_SALE.equals(g.getStatus());
+        return g != null && g.isPubliclyPurchasable();
     }
     public static boolean pricingVisible(Goods g) {
-        return g != null && (listed(g) || Goods.STATUS_SOLD.equals(g.getStatus())) &&
+        return g != null && Boolean.TRUE.equals(g.getSellerEnabled()) && (listed(g) || Goods.STATUS_SOLD.equals(g.getStatus())) &&
                 g.getPrice() != null && g.getPrice().signum() >= 0;
     }
 

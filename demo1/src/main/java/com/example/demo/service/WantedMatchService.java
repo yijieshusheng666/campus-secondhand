@@ -71,14 +71,6 @@ public class WantedMatchService {
         // 商品会被直接切掉，用户却看到"暂时没有匹配"。
         // 改用"相对最高分的一定比例"，跨模式都成立。
         List<Map<String, Object>> hits = aiClient.search(query, cap * OVER_FETCH, 0.0);
-        double best = 0;
-        for (Map<String, Object> hit : hits) {
-            if (hit.get("score") instanceof Number number) {
-                best = Math.max(best, number.doubleValue());
-            }
-        }
-        double floor = best * RELATIVE_FLOOR;
-
         Map<Long, Double> semanticScores = new LinkedHashMap<>();
         for (Map<String, Object> hit : hits) {
             Object score = hit.get("score");
@@ -90,6 +82,11 @@ public class WantedMatchService {
 
         // 关键词扫描兜底：覆盖 AI 索引之外的商品（索引只含在售，且 AI 服务可能没启动）
         rows.putAll(AiGoodsCandidates.batch(goodsMapper, semanticScores.keySet()));
+        // The candidate fetch is authoritative; a stale suspended listing cannot
+        // determine the ranking floor for eligible matches.
+        semanticScores.entrySet().removeIf(entry -> !AiGoodsCandidates.listed(rows.get(entry.getKey())));
+        double best = semanticScores.values().stream().mapToDouble(Double::doubleValue).max().orElse(0);
+        double floor = best * RELATIVE_FLOOR;
         Map<Long, Integer> keywordScores = keywordScores(query, rows.values());
         int scanned = rows.size();
 
@@ -247,7 +244,7 @@ public class WantedMatchService {
 
     private boolean passes(Wanted wanted, Goods goods) {
         // 只有在售商品可被推荐；待审核、已下架、未通过、已售都不展示
-        if (!Goods.STATUS_ON_SALE.equals(goods.getStatus()) || java.util.Objects.equals(wanted.getUserId(), goods.getUserId())) {
+        if (!AiGoodsCandidates.listed(goods) || java.util.Objects.equals(wanted.getUserId(), goods.getUserId())) {
             return false;
         }
         if (notBlank(wanted.getCategory()) && !"不限".equals(wanted.getCategory())

@@ -11,6 +11,7 @@ import com.example.demo.entity.Goods;
 import com.example.demo.mapper.GoodsMapper;
 import com.example.demo.mapper.OrderMapper;
 import com.example.demo.mapper.OrderEventMapper;
+import com.example.demo.mapper.UserMapper;
 
 /** All monetary state here is a simulation only. Nothing charges, holds or releases actual funds. */
 @Service
@@ -20,8 +21,9 @@ public class OrderLifecycle {
     private final GoodsMapper goods;
     private final OrderEventMapper events;
     private final GoodsIndexSync index;
-    public OrderLifecycle(OrderMapper orders,GoodsMapper goods,OrderEventMapper events,GoodsIndexSync index) {
-        this.orders=orders;this.goods=goods;this.events=events;this.index=index;
+    private final UserMapper users;
+    public OrderLifecycle(OrderMapper orders,GoodsMapper goods,OrderEventMapper events,GoodsIndexSync index,UserMapper users) {
+        this.orders=orders;this.goods=goods;this.events=events;this.index=index;this.users=users;
     }
     public static boolean terminal(String status) {
         return OrderStateMachine.FINISHED.equals(status)||OrderStateMachine.REFUNDED.equals(status)||OrderStateMachine.CANCELLED.equals(status);
@@ -49,7 +51,8 @@ public class OrderLifecycle {
         index.enqueue(order.getGoodsId());
     }
 
-    /** Caller has locked this order with SELECT FOR UPDATE and validated the actor. */
+    /** Caller has locked this order with SELECT FOR UPDATE and validated the actor.
+     * Initial payment callers must acquire both user rows in ID order before the order lock. */
     @Transactional(propagation=Propagation.MANDATORY)
     public void transitionLocked(Order order,String target,Long actorId,String reason) {
         String current=order.getStatus();
@@ -69,6 +72,10 @@ public class OrderLifecycle {
         if(OrderStateMachine.REFUNDING.equals(target)) order.setRefundOriginStatus(current);
         if(OrderStateMachine.DISPUTED.equals(target)) order.setDisputeOriginStatus(current);
         if (OrderStateMachine.PENDING_PAY.equals(current)&&OrderStateMachine.PAID.equals(target)) {
+            // Reentrant seller-row lock in the authorized payment transaction is defense
+            // in depth against an accidental new internal paid transition bypass.
+            if(!TradeUserLocks.enabled(users.findByIdForUpdate(order.getSellerId())))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"卖家账号暂不可交易，无法模拟付款");
             if (expired(order,now)) throw new ResponseStatusException(HttpStatus.CONFLICT,"订单已超时，请重新下单");
             if (goods.changeStatus(order.getGoodsId(),Goods.STATUS_RESERVED,Goods.STATUS_SOLD)!=1)
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"商品状态已变化");

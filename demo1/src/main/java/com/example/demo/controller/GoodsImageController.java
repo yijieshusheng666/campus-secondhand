@@ -29,7 +29,7 @@ public class GoodsImageController {
         boolean visible=false;
         for(Long goodsId:images.findGoodsIdsByUrl(url)) {
             Goods g=goods.findById(goodsId);
-            if(g!=null&&(Goods.STATUS_ON_SALE.equals(g.getStatus())||AuthContext.isAdmin()||java.util.Objects.equals(actor,g.getUserId()))) {
+            if(g!=null&&(g.isPubliclyPurchasable()||AuthContext.isAdmin()||java.util.Objects.equals(actor,g.getUserId()))) {
                 visible=true;break;
             }
         }

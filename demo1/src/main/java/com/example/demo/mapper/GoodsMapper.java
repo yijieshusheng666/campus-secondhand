@@ -32,6 +32,7 @@ public interface GoodsMapper {
     /** 按 id 查询（不限制状态，详情、订单、消息、管理端都要用）。 */
     Goods findById(@Param("id") Long id);
 
+    Long findSellerId(@Param("id") Long id);
     Long lockById(@Param("id") Long id);
 
     int changeStatus(@Param("id") Long id, @Param("expected") String expected, @Param("target") String target);

@@ -11,6 +11,7 @@
         <result property="description" column="description"/>
         <result property="userId" column="user_id"/>
         <result property="status" column="status"/>
+        <result property="sellerEnabled" column="seller_enabled"/>
         <result property="courseCode" column="course_code"/>
         <result property="rejectReason" column="reject_reason"/>
         <result property="createdAt" column="created_at"/>
@@ -24,8 +25,10 @@
     <sql id="baseSelect">
         SELECT g.id, g.title, g.category, g.price, g.description, g.user_id, g.status,
                g.course_code, g.reject_reason, g.created_at,
+               COALESCE(seller.enabled,FALSE) AS seller_enabled,
                gi.id AS img_id, gi.goods_id AS img_goods_id, gi.image_url AS img_image_url
         FROM goods g
+        LEFT JOIN users seller ON seller.id = g.user_id
         LEFT JOIN goods_images gi ON gi.goods_id = g.id
     </sql>
 
@@ -45,10 +48,16 @@
             <if test="status != null and status != ''">AND g.status = #{status}</if>
         </where>
     </sql>
+    <!-- Public eligibility is dynamic; disabling an account does not rewrite stock/audit status. -->
+    <sql id="enabledSellerFilter">
+        AND EXISTS (SELECT 1 FROM users active_seller
+                    WHERE active_seller.id=g.user_id AND active_seller.enabled=TRUE)
+    </sql>
     <select id="findAvailablePage" resultMap="goodsWithImages">
         <include refid="baseSelect"/>
         INNER JOIN (
             SELECT g.id FROM goods g WHERE g.status = '在售'
+            <include refid="enabledSellerFilter"/>
             <if test="category != null and category != ''">AND g.category = #{category}</if>
             <include refid="keywordFilter"/>
             ORDER BY g.id DESC LIMIT #{limit} OFFSET #{offset}
@@ -100,6 +109,7 @@
                 MATCH(g.title, g.description) AGAINST(#{keyword} IN NATURAL LANGUAGE MODE) AS text_score
             FROM goods g
             WHERE g.status = '在售'
+                <include refid="enabledSellerFilter"/>
                 <if test="category != null and category != ''">AND g.category = #{category}</if>
                 <if test="maxPrice != null">AND g.price &lt;= #{maxPrice}</if>
                 AND (
@@ -119,6 +129,7 @@
         <include refid="baseSelect"/>
         INNER JOIN (
             SELECT g.id FROM goods g WHERE g.status IN ('在售', '已售')
+            <include refid="enabledSellerFilter"/>
             <if test="category != null and category != ''">AND g.category = #{category}</if>
             <include refid="keywordFilter"/>
             ORDER BY g.id DESC LIMIT #{limit}
@@ -147,7 +158,11 @@
     </select>
     <select id="findByStatusPage" resultMap="goodsWithImages">
         <include refid="baseSelect"/>
-        INNER JOIN (SELECT id FROM goods WHERE status = #{status} ORDER BY id ASC LIMIT #{limit} OFFSET #{offset}) p ON p.id = g.id
+        INNER JOIN (
+            SELECT g.id FROM goods g WHERE g.status = #{status}
+            <include refid="enabledSellerFilter"/>
+            ORDER BY g.id ASC LIMIT #{limit} OFFSET #{offset}
+        ) p ON p.id = g.id
         ORDER BY g.id ASC, gi.id ASC
     </select>
 
@@ -157,6 +172,9 @@
         ORDER BY gi.id ASC
     </select>
 
+    <!-- Seller identity is immutable for a listing. Read it before acquiring user locks
+         in their global ascending order, then re-read the locked goods row. -->
+    <select id="findSellerId" resultType="long">SELECT user_id FROM goods WHERE id=#{id}</select>
     <select id="lockById" resultType="long">SELECT id FROM goods WHERE id = #{id} FOR UPDATE</select>
     <update id="changeStatus">UPDATE goods SET status = #{target} WHERE id = #{id} AND status = #{expected}</update>
 

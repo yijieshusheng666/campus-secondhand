@@ -24,6 +24,7 @@ public class GoodsIndexSync {
     }
     public void enqueue(Long id) { queue.enqueue(id); }
     public void enqueueCategory(String category) { queue.enqueueCategory(category); }
+    public void enqueueSeller(Long sellerId) { queue.enqueueSeller(sellerId); }
 
     @Scheduled(fixedDelay=5000, initialDelay=5000)
     public void sync() {
@@ -33,7 +34,7 @@ public class GoodsIndexSync {
                 boolean ok;
                 synchronized(ai.indexMutationLock()){
                     Goods current=goods.findById(job.goodsId());
-                    ok=current!=null&&Goods.STATUS_ON_SALE.equals(current.getStatus())
+                    ok=current!=null&&current.isPubliclyPurchasable()
                         ?ai.indexGoods(current.getId(),AiController.buildIndexText(current))
                         :ai.removeIndexGoods(job.goodsId());
                 }

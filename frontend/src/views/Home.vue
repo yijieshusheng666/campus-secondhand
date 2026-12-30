@@ -32,6 +32,9 @@ const loading = ref(false)
 let searchSequence = 0
 let currentSearch = null
 const buying = ref(false)
+let goodsIntentSequence = 0
+onBeforeUnmount(() => { goodsIntentSequence++ })
+const canTrade = goods => !!goods && goods.status === '在售' && goods.publiclyPurchasable !== false
 // Search state belongs to the submitted query, never whatever is currently being typed.
 const searchMode = ref('')
 const submittedKeyword = ref('')
@@ -159,6 +162,7 @@ function onSearchInput() {
   if (searchError.value) searchError.value = ''
 }
 async function doSearch() {
+  ++goodsIntentSequence
   stopSearch()
   const raw = keyword.value
   searchError.value = ''
@@ -191,7 +195,28 @@ function loadMoreSearch() {
   return fetchSearchPage(currentSearch, searchPage.value + 1)
 }
 
-async function showDetail(goods) {
+// A visible card is only a prior snapshot. Before opening an actionable detail or
+// checkout, ask the same-origin authoritative detail endpoint for current eligibility.
+async function loadCurrentGoods(goods, requireTrade = false) {
+  if (!goods?.id) return null
+  try {
+    const { data } = await api.get('/goods/' + goods.id, { silent: true })
+    if (!data || data.id !== goods.id || (requireTrade && !canTrade(data))) return null
+    return data
+  } catch {
+    return null
+  }
+}
+function unavailableGoods() {
+  ElMessage.warning('商品暂不可交易，可能已下架或卖家账号不可用，请刷新后重试')
+  doSearch()
+}
+async function showDetail(goods, alreadyCurrent = false) {
+  const sequence = ++goodsIntentSequence
+  const current = alreadyCurrent ? goods : await loadCurrentGoods(goods)
+  if (sequence !== goodsIntentSequence) return
+  if (!current) { unavailableGoods(); return }
+  goods = current
   detailGoods.value = goods
   detailPhotoIndex.value = 0
   detailVisible.value = true
@@ -220,8 +245,13 @@ function loginForGoods(goods, action) {
   router.push({ path: '/login', query: { redirect: router.resolve({ path: '/', query: intent }).fullPath } })
 }
 
-function contactSeller(goods) {
-  if (!goods || goods.status !== '在售') { ElMessage.warning('当前商品不可联系'); return }
+async function contactSeller(goods, alreadyCurrent = false) {
+  if (!canTrade(goods)) { ElMessage.warning('当前商品不可联系'); return }
+  const sequence = ++goodsIntentSequence
+  const current = alreadyCurrent ? goods : await loadCurrentGoods(goods, true)
+  if (sequence !== goodsIntentSequence) return
+  if (!canTrade(current)) { unavailableGoods(); return }
+  goods = current
   const user = useCurrentUser()
   if (!user.value) {
     loginForGoods(goods, 'contact')
@@ -240,8 +270,13 @@ function buyFromDetail() {
   openBuy(detailGoods.value)
 }
 
-function openBuy(goods) {
-  if (!goods || goods.status !== '在售') { ElMessage.warning('当前商品不可购买'); return }
+async function openBuy(goods, alreadyCurrent = false) {
+  if (!canTrade(goods)) { ElMessage.warning('当前商品不可购买'); return }
+  const sequence = ++goodsIntentSequence
+  const current = alreadyCurrent ? goods : await loadCurrentGoods(goods, true)
+  if (sequence !== goodsIntentSequence) return
+  if (!canTrade(current)) { unavailableGoods(); return }
+  goods = current
   const user = useCurrentUser()
   if (!user.value) {
     loginForGoods(goods, 'buy')
@@ -300,6 +335,13 @@ async function confirmOrder() {
       ElMessage.error(data.message || '下单失败')
     }
   } catch (e) {
+    // The seller may have been suspended after the dialog opened. The backend
+    // performs the transactional check; discard the stale checkout and refresh.
+    if (e.response?.data?.code === 'SELLER_UNAVAILABLE') {
+      buyVisible.value = false
+      buyGoods.value = null
+      doSearch()
+    }
     // useApiRequest 已统一提示。
   } finally { buying.value = false }
 }
@@ -326,13 +368,13 @@ async function openFromQuery() {
       delete query.action
       await router.replace({ path: '/', query })
       if (route.path !== '/') return
-      if (intent.action === 'buy') openBuy(data)
-      else contactSeller(data)
+      if (intent.action === 'buy') openBuy(data, true)
+      else contactSeller(data, true)
       return
     }
-    showDetail(data)
+    showDetail(data, true)
   } catch {
-    ElMessage.info('这件宝贝可能已经下架了')
+    ElMessage.info('商品暂不可交易，可能已下架或卖家账号不可用')
   }
 }
 
@@ -488,8 +530,9 @@ async function openFromQuery() {
     </div>
     <template #footer>
       <el-button round @click="detailVisible = false">关闭</el-button>
-      <el-button round @click="contactSeller(detailGoods)">联系卖家</el-button>
-      <el-button type="primary" round @click="buyFromDetail">我想要</el-button>
+      <span v-if="!canTrade(detailGoods)" class="seller-tag">商品暂不可交易</span>
+      <el-button round :disabled="!canTrade(detailGoods)" @click="contactSeller(detailGoods)">联系卖家</el-button>
+      <el-button type="primary" round :disabled="!canTrade(detailGoods)" @click="buyFromDetail">我想要</el-button>
     </template>
   </el-dialog>
 

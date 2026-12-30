@@ -339,7 +339,7 @@ onMounted(load)
 
     <el-alert type="info" show-icon :closable="false" class="mb"
       title="操作立即生效"
-      description="禁用账号后该用户无法登录，已签发的登录令牌也会立即失效；修改角色后权限立即生效；重置时需指定临时密码，首次登录须改密。"
+      description="禁用账号将暂停登录、新交易及未付款模拟支付，未付款预订会自动释放，已有已付款订单的售后权益保留；启用后合法在售商品重新可交易。修改角色后权限立即生效；重置时需指定临时密码，首次登录须改密。"
     />
 
     <el-card shadow="never">

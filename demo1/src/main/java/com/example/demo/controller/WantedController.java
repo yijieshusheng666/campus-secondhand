@@ -196,7 +196,7 @@ public class WantedController {
         if (goods == null) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("商品不存在"));
         }
-        if (!Goods.STATUS_ON_SALE.equals(goods.getStatus())
+        if (!goods.isPubliclyPurchasable()
                 && !java.util.Objects.equals(AuthContext.userIdOrNull(), goods.getUserId())
                 && !AuthContext.isAdmin()) return ResponseEntity.notFound().build();
         List<Map<String, Object>> items = new ArrayList<>();

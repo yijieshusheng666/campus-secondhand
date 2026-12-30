@@ -85,6 +85,8 @@ class TradeIntegrationTest {
     @Autowired OrderExpiry expiry;
     @Autowired OrderPrivacy privacy;
     @Autowired CreditService credit;
+    @Autowired com.example.demo.auth.AuthSessionService authSessions;
+    @Autowired javax.sql.DataSource dataSource;
     @MockitoBean AiClient ai;
 
     @BeforeEach void mockIndex(){when(ai.indexMutationLock()).thenReturn(this);}
@@ -99,6 +101,15 @@ class TradeIntegrationTest {
         assertNotNull(cookie);
         String value=cookie.split(";",2)[0].substring((AuthCookie.NAME+"=").length());
         return new Account(u.getId(),sid,new Cookie(AuthCookie.NAME,value));
+    }
+    // Real authenticated session fixture, without consuming global login attempt budgets
+    // in these high-concurrency DB tests. Chromium covers the actual login flow separately.
+    Account sessionFixture(String role) {
+        String sid="P"+UUID.randomUUID().toString().replace("-","").substring(0,17);
+        User u=new User();u.setUsername("P1测试"+sid.substring(0,8));u.setStuid(sid);
+        u.setPassword(passwords.encode(PASS));u.setRole(role);u.setEnabled(true);
+        u.setVerified(false);u.setCreatedAt(LocalDateTime.now());assertEquals(1,users.insert(u));
+        return new Account(u.getId(),sid,new Cookie(AuthCookie.NAME,authSessions.issue(u)));
     }
     Long goods(Account seller,String status){
         Goods g=new Goods();g.setTitle("测试商品 "+UUID.randomUUID());g.setCategory(categories.findAll().get(0).getName());
@@ -372,6 +383,213 @@ class TradeIntegrationTest {
         String tooLong="😀".repeat(501);
         mvc.perform(get("/api/goods").param("keyword",tooLong)).andExpect(status().isBadRequest());
         mvc.perform(get("/api/ai/search").param("keyword",tooLong)).andExpect(status().isBadRequest());
+    }
+
+
+    @Test void suspendedSellerExcludedEverywhereAndPendingOrdersCannotPayWhileHistoricalRemediesStay() throws Exception {
+        Account seller=sessionFixture("user"),buyer=sessionFixture("user"),admin=sessionFixture("admin"),other=sessionFixture("user");
+        String title="停用卖家回归"+UUID.randomUUID().toString().replace("-","").substring(0,10);
+        String category=categories.findAll().get(0).getName();
+        when(ai.moderate(anyString(),anyString())).thenReturn(null);
+        MvcResult published=mvc.perform(multipart("/api/goods").file(picture("images")).param("title",title)
+                .param("category",category).param("price","32.50").param("description","合成图片商品")
+                .cookie(seller.session()).header("X-CSRF-Guard","1"))
+                .andExpect(status().isOk()).andReturn();
+        long listing=id(published,"goodsId");
+        mvc.perform(body(put("/api/admin/goods/"+listing+"/audit"),admin,Map.of("approved",true))).andExpect(status().isOk());
+        String image=goods.findById(listing).getImages().get(0).getImageUrl();
+        long pendingGoods=goods(seller,Goods.STATUS_ON_SALE),scheduledGoods=goods(seller,Goods.STATUS_ON_SALE);
+        MvcResult paidListing=mvc.perform(multipart("/api/goods").file(picture("images")).param("title",title+" 历史订单")
+                .param("category",category).param("price","32.50").param("description","合成历史商品图片")
+                .cookie(seller.session()).header("X-CSRF-Guard","1")).andExpect(status().isOk()).andReturn();
+        long paidGoods=id(paidListing,"goodsId");
+        mvc.perform(body(put("/api/admin/goods/"+paidGoods+"/audit"),admin,Map.of("approved",true))).andExpect(status().isOk());
+        String paidImage=goods.findById(paidGoods).getImages().get(0).getImageUrl();
+        long pending=order(buyer,pendingGoods),scheduled=order(buyer,scheduledGoods),paid=order(buyer,paidGoods);
+        transition(buyer,paid,OrderStateMachine.PAID);
+        LocalDateTime paidAt=orders.findById(paid).getPaidAt();
+        when(ai.searchDetailed(anyString(),anyInt(),isNull())).thenReturn(new AiClient.SearchResult(
+                List.of(Map.of("goodsId",listing,"score",1.0)), "tfidf"));
+        when(ai.search(anyString(),anyInt(),any())).thenReturn(List.of(Map.of("goodsId",listing,"score",1.0)));
+        mvc.perform(get("/api/goods/"+listing)).andExpect(status().isOk()).andExpect(jsonPath("$.publiclyPurchasable").value(true));
+        mvc.perform(get(image)).andExpect(status().isOk());
+        mvc.perform(body(post("/api/recommend"),buyer,Map.of("keyword",title)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[?(@.id == "+listing+")]").isNotEmpty());
+        MvcResult wanted=mvc.perform(body(post("/api/wanted"),buyer,Map.of("title",title)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.matches[?(@.id == "+listing+")]").isNotEmpty()).andReturn();
+        long wantedId=id(wanted,"wantedId");
+        mvc.perform(body(put("/api/admin/users/"+seller.id()+"/status"),admin,Map.of("enabled",false)))
+                .andExpect(status().isOk());
+        assertFalse(users.findById(seller.id()).getEnabled());
+        assertEquals(Goods.STATUS_ON_SALE,goods.findById(listing).getStatus(),"Suspension preserves approved stock/audit state");
+        assertFalse(goods.findById(listing).isPubliclyPurchasable());
+        mvc.perform(get("/api/goods").param("keyword",title))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[?(@.id == "+listing+")]").isEmpty());
+        mvc.perform(get("/api/ai/search").param("keyword",title))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[?(@.id == "+listing+")]").isEmpty());
+        mvc.perform(body(post("/api/recommend"),buyer,Map.of("keyword",title)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[?(@.id == "+listing+")]").isEmpty());
+        mvc.perform(get("/api/wanted/"+wantedId+"/matches").cookie(buyer.session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[?(@.id == "+listing+")]").isEmpty());
+        mvc.perform(get("/api/wanted/match-for-goods").param("goodsId",String.valueOf(listing)).cookie(other.session()))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/goods/"+listing)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/goods/"+listing).cookie(admin.session())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.publiclyPurchasable").value(false));
+        mvc.perform(get(image)).andExpect(status().isNotFound());
+        mvc.perform(get(image).cookie(admin.session())).andExpect(status().isOk());
+        mvc.perform(get(paidImage)).andExpect(status().isNotFound());
+        mvc.perform(get(paidImage).cookie(buyer.session())).andExpect(status().isOk());
+        mvc.perform(get(paidImage).cookie(other.session())).andExpect(status().isNotFound());
+        mvc.perform(get("/api/reviews/goods/"+listing).cookie(other.session())).andExpect(status().isNotFound());
+        mvc.perform(get("/api/reviews/goods/"+paidGoods).cookie(buyer.session())).andExpect(status().isOk());
+        mvc.perform(body(post("/api/orders"),buyer,orderBody(listing)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SELLER_UNAVAILABLE"));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM orders WHERE goods_id=?",Integer.class,listing));
+
+        // Pending payment is denied without consuming any funds; buyer retains cancel until
+        // the bounded reconciler closes it. The automatic scheduler may have already run.
+        if(OrderStateMachine.PENDING_PAY.equals(orders.findById(pending).getStatus())) {
+            mvc.perform(get("/api/orders").cookie(buyer.session()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[?(@.id == "+pending+")].sellerAvailable").value(List.of(false)));
+            MvcResult denied=mvc.perform(body(put("/api/orders/"+pending+"/status"),buyer,Map.of("status",OrderStateMachine.PAID))).andReturn();
+            if(denied.getResponse().getStatus()==409) {
+                assertEquals("SELLER_UNAVAILABLE",json.readTree(denied.getResponse().getContentAsByteArray()).get("code").asText());
+                if(OrderStateMachine.PENDING_PAY.equals(orders.findById(pending).getStatus())) {
+                    MvcResult cancel=mvc.perform(body(put("/api/orders/"+pending+"/status"),buyer,Map.of("status",OrderStateMachine.CANCELLED))).andReturn();
+                    assertTrue(cancel.getResponse().getStatus()==200||OrderStateMachine.CANCELLED.equals(orders.findById(pending).getStatus()));
+                }
+            } else {
+                assertEquals(400,denied.getResponse().getStatus());
+                assertEquals(OrderStateMachine.CANCELLED,orders.findById(pending).getStatus());
+            }
+        }
+        expiry.expire();
+        assertEquals(OrderStateMachine.CANCELLED,orders.findById(pending).getStatus());
+        assertEquals(OrderStateMachine.CANCELLED,orders.findById(scheduled).getStatus());
+        assertEquals(Goods.STATUS_ON_SALE,goods.findById(pendingGoods).getStatus());
+        assertFalse(goods.findById(scheduledGoods).isPubliclyPurchasable());
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM order_state_events WHERE order_id IN (?,?) AND target_status='待发货'",Integer.class,pending,scheduled));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM order_state_events WHERE order_id=? AND target_status='已取消'",Integer.class,scheduled));
+        assertEquals("系统自动关闭卖家不可交易的未付款订单",
+                db.queryForObject("SELECT reason FROM order_state_events WHERE order_id=? AND target_status='已取消'",String.class,scheduled));
+
+        // Already paid order remains accessible, unchanged, and eligible for buyer remedies.
+        assertEquals(OrderStateMachine.PAID,orders.findById(paid).getStatus());
+        assertEquals(paidAt,orders.findById(paid).getPaidAt());
+        mvc.perform(get("/api/orders/"+paid+"/events").cookie(buyer.session())).andExpect(status().isOk());
+        mvc.perform(get("/api/orders/"+paid+"/events").cookie(other.session())).andExpect(status().isNotFound());
+        transition(buyer,paid,OrderStateMachine.REFUNDING);
+        MvcResult dispute=mvc.perform(body(post("/api/disputes"),buyer,Map.of("orderId",paid,"reason","卖家停用","detail","测试")))
+                .andExpect(status().isOk()).andReturn();
+        long did=id(dispute,"disputeId");
+        db.update("UPDATE disputes SET created_at=? WHERE id=?",LocalDateTime.now().minusHours(73),did);
+        mvc.perform(body(post("/api/disputes/"+did+"/rule"),admin,Map.of("ruling","支持买家","note","合成停用交易复核")))
+                .andExpect(status().isOk());
+        assertEquals(OrderStateMachine.REFUNDED,orders.findById(paid).getStatus());
+        assertEquals(paidAt,orders.findById(paid).getPaidAt());
+        assertFalse(goods.findById(paidGoods).isPubliclyPurchasable());
+
+        mvc.perform(body(put("/api/admin/users/"+seller.id()+"/status"),admin,Map.of("enabled",true)))
+                .andExpect(status().isOk());
+        assertEquals(Goods.STATUS_ON_SALE,goods.findById(listing).getStatus());
+        mvc.perform(get("/api/goods/"+listing)).andExpect(status().isOk()).andExpect(jsonPath("$.publiclyPurchasable").value(true));
+        mvc.perform(get(image)).andExpect(status().isOk());
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("topK","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(listing));
+        long resumed=order(buyer,listing);
+        transition(buyer,resumed,OrderStateMachine.CANCELLED);
+    }
+
+    /** Hold the real InnoDB seller row lock with uncommitted disable, then release
+     * only after a real HTTP handler has started. A successful stale eligibility read
+     * would create/pay during the held lock or after committing disabled state. */
+    private MvcResult disableWithInFlightRequest(Account seller,Callable<MvcResult> request) throws Exception {
+        ExecutorService executor=Executors.newSingleThreadExecutor();
+        try(java.sql.Connection connection=dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            try(java.sql.PreparedStatement update=connection.prepareStatement("UPDATE users SET enabled=FALSE,disabled_at=NOW(6) WHERE id=?")){
+                update.setLong(1,seller.id());assertEquals(1,update.executeUpdate());
+            }
+            CountDownLatch entered=new CountDownLatch(1);
+            Future<MvcResult> result=executor.submit(()->{entered.countDown();return request.call();});
+            assertTrue(entered.await(5,TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class,()->result.get(350,TimeUnit.MILLISECONDS),
+                    "New trade must wait on the actual seller row lock, not read stale eligibility");
+            connection.commit();
+            return result.get(15,TimeUnit.SECONDS);
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test void realMysqlSellerRowLockSerializesConcurrentDisableVsCreateAndPayment() throws Exception {
+        Account seller=sessionFixture("user"),buyer=sessionFixture("user"),admin=sessionFixture("admin");
+        long listing=goods(seller,Goods.STATUS_ON_SALE);
+        MvcResult deniedCreate=disableWithInFlightRequest(seller,()->mvc.perform(body(post("/api/orders"),buyer,orderBody(listing))).andReturn());
+        assertEquals(409,deniedCreate.getResponse().getStatus(),deniedCreate.getResponse().getContentAsString());
+        assertEquals("SELLER_UNAVAILABLE",json.readTree(deniedCreate.getResponse().getContentAsByteArray()).get("code").asText());
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM orders WHERE goods_id=?",Integer.class,listing));
+        assertEquals(Goods.STATUS_ON_SALE,goods.findById(listing).getStatus());
+        mvc.perform(body(put("/api/admin/users/"+seller.id()+"/status"),admin,Map.of("enabled",true))).andExpect(status().isOk());
+        long oid=order(buyer,listing);
+        MvcResult deniedPay=disableWithInFlightRequest(seller,()->mvc.perform(body(put("/api/orders/"+oid+"/status"),buyer,Map.of("status",OrderStateMachine.PAID))).andReturn());
+        if(deniedPay.getResponse().getStatus()==409)
+            assertEquals("SELLER_UNAVAILABLE",json.readTree(deniedPay.getResponse().getContentAsByteArray()).get("code").asText());
+        else {
+            assertEquals(400,deniedPay.getResponse().getStatus(),deniedPay.getResponse().getContentAsString());
+            assertEquals(OrderStateMachine.CANCELLED,orders.findById(oid).getStatus());
+        }
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM order_state_events WHERE order_id=? AND target_status='待发货'",Integer.class,oid));
+        assertNull(orders.findById(oid).getPaidAt());
+        if(OrderStateMachine.PENDING_PAY.equals(orders.findById(oid).getStatus()))transition(buyer,oid,OrderStateMachine.CANCELLED);
+        expiry.expire();
+        assertEquals(OrderStateMachine.CANCELLED,orders.findById(oid).getStatus());
+        assertEquals(Goods.STATUS_ON_SALE,goods.findById(listing).getStatus());
+        assertFalse(goods.findById(listing).isPubliclyPurchasable());
+        mvc.perform(body(put("/api/admin/users/"+seller.id()+"/status"),admin,Map.of("enabled",true))).andExpect(status().isOk());
+        long next=order(buyer,listing);
+        transition(buyer,next,OrderStateMachine.PAID);
+        assertEquals(OrderStateMachine.PAID,orders.findById(next).getStatus());
+        // Disable after payment has won: never implicitly refund/cancel an existing paid order.
+        mvc.perform(body(put("/api/admin/users/"+seller.id()+"/status"),admin,Map.of("enabled",false))).andExpect(status().isOk());
+        expiry.expire();
+        assertEquals(OrderStateMachine.PAID,orders.findById(next).getStatus());
+        assertNotNull(orders.findById(next).getPaidAt());
+    }
+
+
+    @Test void sellerReenableWinningRowLockPreventsStalePendingCleanup() throws Exception {
+        Account seller=sessionFixture("user"),buyer=sessionFixture("user");
+        // A background scheduler tick can already have canceled a pending reservation
+        // before the controlled lock begins; retry once with a new synthetic listing
+        // rather than asserting a nondeterministic outcome of that earlier transaction.
+        for(int attempt=0;attempt<2;attempt++) {
+            db.update("UPDATE users SET enabled=TRUE,disabled_at=NULL WHERE id=?",seller.id());
+            long gid=goods(seller,Goods.STATUS_ON_SALE),oid=order(buyer,gid);
+            db.update("UPDATE users SET enabled=FALSE,disabled_at=NOW(6) WHERE id=?",seller.id());
+            ExecutorService pool=Executors.newSingleThreadExecutor();
+            try(java.sql.Connection connection=dataSource.getConnection()) {
+                connection.setAutoCommit(false);
+                try(java.sql.PreparedStatement enable=connection.prepareStatement("UPDATE users SET enabled=TRUE,disabled_at=NULL WHERE id=?")) {
+                    enable.setLong(1,seller.id());assertEquals(1,enable.executeUpdate());
+                }
+                if(!OrderStateMachine.PENDING_PAY.equals(orders.findById(oid).getStatus())) {
+                    connection.commit();
+                    continue; // the earlier real scheduler already won before re-enable.
+                }
+                Future<?> sweep=pool.submit(()->expiry.expire());
+                assertThrows(TimeoutException.class,()->sweep.get(350,TimeUnit.MILLISECONDS),
+                        "Cleanup must wait on the seller's in-flight re-enable row lock");
+                connection.commit();
+                sweep.get(15,TimeUnit.SECONDS);
+                assertEquals(OrderStateMachine.PENDING_PAY,orders.findById(oid).getStatus(),
+                        "Re-enabled unexpired reservation must not be canceled from stale candidate IDs");
+                transition(buyer,oid,OrderStateMachine.PAID);
+                assertEquals(OrderStateMachine.PAID,orders.findById(oid).getStatus());
+                return;
+            } finally { pool.shutdownNow(); }
+        }
+        fail("Could not establish synthetic pending reservation before the re-enable lock");
     }
 
 }
