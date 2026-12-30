@@ -186,7 +186,7 @@ def main():
             d.get_by_placeholder("收货人").fill("自动化测试")
             d.get_by_placeholder("联系电话").fill("00000000000")
             d.get_by_placeholder("详细地址").fill("合成测试地址")
-            submit=d.get_by_role("button",name=re.compile("^确认(?:下单|付款)$"))
+            submit=d.get_by_role("button",name=re.compile("^(?:创建订单|确认下单|确认付款)$"))
             order=post_ok(buyer, "/api/orders", submit.click)
             assert order["status"] == "待付款" and order["paymentMode"] == "simulation"
             order_id=order["orderId"]
