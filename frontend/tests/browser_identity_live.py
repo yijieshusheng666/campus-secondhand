@@ -30,6 +30,7 @@ def main():
     name = "WEBA" + uuid.uuid4().hex[:12]
     password = "Synthetic9" + secrets.token_hex(12)
     real_name = "测试甲乙"
+    print("Synthetic fixture:", name, flush=True)
     errors = []
     http_failures = []
     results = []
@@ -48,7 +49,7 @@ def main():
         return page.locator(".el-message-box:visible")
 
     def badge(page, label):
-        expect(page.locator(".user-card .verify-tag")).to_contain_text(label, timeout=15000)
+        expect(page.locator(".user-card .verify-tag").filter(has_text=label)).to_be_visible(timeout=15000)
 
     def navigate(page, path):
         response = page.goto(base + path, wait_until="domcontentloaded")
