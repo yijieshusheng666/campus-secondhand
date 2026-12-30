@@ -225,7 +225,7 @@ def main():
             expect(items).to_have_count(2)
             image_input.set_input_files([bad, a])
             expect(items).to_have_count(3)
-            page.get_by_text('仅支持非空 JPEG', exact=False).wait_for()
+            expect(page.locator('.el-message__content').get_by_text('仅支持非空 JPEG', exact=False)).to_be_visible()
             image_input.set_input_files([a,b,a,b])
             expect(page.get_by_text('最多上传6张图片，请减少', exact=False)).to_be_visible()
             expect(items).to_have_count(3)
