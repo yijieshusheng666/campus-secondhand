@@ -1,9 +1,6 @@
 <script setup>
-import { useRouter } from 'vue-router'
-
 defineProps({ active: { type: String, required: true } })
 
-const router = useRouter()
 const tabs = [
   { key: 'mine', label: '我要求购', path: '/wanted' },
   { key: 'square', label: '求购广场', path: '/wanted/square' }
@@ -11,10 +8,10 @@ const tabs = [
 </script>
 
 <template>
-  <div class="tabs">
-    <div v-for="t in tabs" :key="t.key" class="tab" :class="{ active: t.key === active }"
-      @click="router.push(t.path)">{{ t.label }}</div>
-  </div>
+  <nav class="tabs" aria-label="求购页面">
+    <router-link v-for="t in tabs" :key="t.key" :to="t.path" class="tab"
+      :class="{ active: t.key === active }">{{ t.label }}</router-link>
+  </nav>
 </template>
 
 <style scoped>
@@ -32,9 +29,11 @@ const tabs = [
   color: #888;
   border-radius: 16px;
   cursor: pointer;
+  text-decoration: none;
   transition: all 0.2s;
   user-select: none;
 }
 .tab:hover { color: #555; }
+.tab:focus-visible { outline: 2px solid #6b5310; outline-offset: 2px; }
 .tab.active { background: #ffd21e; color: #23201a; font-weight: 600; }
 </style>

@@ -19,7 +19,10 @@ public final class PasswordPolicy {
     }
     public static boolean isStrong(String raw) {
         return isValidInput(raw) && raw.length() >= 12 && raw.length() <= 64
-                && !isKnownUnsafe(raw) && raw.codePoints().anyMatch(Character::isLetter)
+                && !isKnownUnsafe(raw)
+                // Reject unpaired surrogates: Java and JS encoders replace these differently.
+                && raw.codePoints().noneMatch(cp -> cp >= 0xD800 && cp <= 0xDFFF)
+                && raw.codePoints().anyMatch(Character::isLetter)
                 && raw.codePoints().anyMatch(Character::isDigit);
     }
     public static final String STRENGTH_MESSAGE =

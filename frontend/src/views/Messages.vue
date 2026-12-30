@@ -1,11 +1,11 @@
 <script setup>
 import { getPages } from '../utils/pages.js'
 import { isRouteId } from '../utils/sessionPolicy.js'
-import { ref, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
-import { AI_TIMEOUT } from '../api'
+import { AI_TIMEOUT, friendlyError } from '../api'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { formatTime } from '../utils/format'
 
@@ -22,10 +22,12 @@ const active = ref(null)        // 当前正在沟通的会话
 const messages = ref([])        // 当前会话的消息
 const input = ref('')
 const loading = ref(false)
+const opening = ref(false), canSend = ref(false), conversationError = ref('')
 const sending = ref(false), hasOlder = ref(false), olderLoading = ref(false)
 const MESSAGE_SIZE = 100
 let convSeq = 0, messageSeq = 0, conversationRevision = 0, refreshing = false
 let alive = true
+let openController = null, assistController = null
 const bodyRef = ref(null)
 
 // A5 助手：对话摘要 / 议价话术
@@ -44,8 +46,9 @@ function isActive(c) {
 }
 
 function scrollToBottom() {
+  const revision = conversationRevision
   nextTick(() => {
-    if (bodyRef.value) bodyRef.value.scrollTop = bodyRef.value.scrollHeight
+    if (alive && revision === conversationRevision && bodyRef.value) bodyRef.value.scrollTop = bodyRef.value.scrollHeight
   })
 }
 
@@ -78,9 +81,15 @@ async function loadMessages({ quiet = false, older = false } = {}) {
     const merged = new Map([...messages.value, ...batch].map(m => [m.id, m]))
     messages.value = [...merged.values()].sort((a, b) => a.id - b.id)
     await nextTick()
+    if (!alive || run !== messageSeq || revision !== conversationRevision || key !== conversationKey()) return
     if (older && bodyRef.value) bodyRef.value.scrollTop = scrollTop + (bodyRef.value.scrollHeight - scrollHeight)
     else if (!quiet || scrollHeight - scrollTop - (bodyRef.value?.clientHeight || 0) < 80) scrollToBottom()
-  } catch { /* Visible request errors are handled by useApiRequest. */ }
+  } catch (e) {
+    if (alive && run === messageSeq && revision === conversationRevision
+      && [400, 403, 404].includes(e.response?.status)) {
+      resetConversation('当前会话已不可用，请选择其他会话。')
+    }
+  }
   finally {
     if (run === messageSeq) { loading.value = false; olderLoading.value = false }
   }
@@ -92,44 +101,117 @@ function onHistoryScroll() {
   }
 }
 
-async function openConversation(conv) {
-  conversationRevision++
-  messages.value = []
-  hasOlder.value = false
-  input.value = ''
-  assistVisible.value = false
-  active.value = { ...conv }
-  await Promise.all([loadMessages(), loadActiveGoods()])
-}
-
-/**
- * 手机上「返回会话列表」。
- * 桌面是左右两栏，两栏同时可见；手机上只能显示一栏，所以需要一个显式出口。
- * 不传参直接清空 active：4 秒轮询里的 loadMessages 有 `if (!active.value) return` 守卫，
- * 清空后不会继续拉消息，安全。
- */
-function backToList() {
+// A conversation is not active until the server confirms that the current
+// account may actually read this goods/peer pair. A public user profile alone
+// is not evidence of a permitted conversation.
+function resetConversation(error = '') {
   conversationRevision++
   messageSeq++
+  openController?.abort()
+  openController = null
+  assistController?.abort()
+  assistController = null
+  assistVisible.value = false
+  assistLoading.value = false
   active.value = null
+  activeGoods.value = null
+  canSend.value = false
+  opening.value = false
   input.value = ''
   messages.value = []
   hasOlder.value = false
   loading.value = false
   olderLoading.value = false
-  activeGoods.value = null
+  sending.value = false
+  conversationError.value = error
+}
+
+async function openConversation(conv) {
+  resetConversation()
+  const { goodsId, peerId } = conv
+  const accountId = user.value?.id
+  if (!accountId || !Number.isSafeInteger(goodsId) || goodsId <= 0
+    || !Number.isSafeInteger(peerId) || peerId <= 0 || peerId === accountId) {
+    conversationError.value = '会话参数无效，请选择其他会话。'
+    return
+  }
+  const revision = conversationRevision
+  const controller = new AbortController()
+  openController = controller
+  const isCurrent = () => alive && revision === conversationRevision && user.value?.id === accountId
+    && openController === controller && !controller.signal.aborted
+  const options = { silent: true, signal: controller.signal }
+  opening.value = true
+  try {
+    const { data: batch } = await api.get('/messages', {
+      ...options, params: { goodsId, peerId, size: MESSAGE_SIZE }
+    })
+    if (!isCurrent()) return
+    if (!Array.isArray(batch)) throw new Error('Invalid conversation response')
+
+    // A previously authorized conversation remains readable even if the peer
+    // is disabled or a former listing is no longer publicly visible. It must
+    // not display an enabled composer when the recipient cannot be resolved.
+    let peer = null
+    try {
+      const { data } = await api.get(`/users/${peerId}`, options)
+      if (!isCurrent()) return
+      if (data?.id === peerId && typeof data.username === 'string') peer = data
+    } catch {
+      if (!isCurrent()) return
+    }
+    if (!isCurrent()) return
+    if (!peer && !batch.length && !conversations.value.some(c => c.goodsId === goodsId && c.peerId === peerId)) {
+      conversationError.value = '对方或会话暂不可用，请选择其他会话或稍后重试。'
+      return
+    }
+    active.value = {
+      ...conv,
+      goodsTitle: conv.goodsTitle || batch[0]?.goodsTitle || '',
+      peerName: peer?.username || conv.peerName || ''
+    }
+    canSend.value = !!peer
+    messages.value = [...batch].sort((a, b) => a.id - b.id)
+    hasOlder.value = batch.length >= MESSAGE_SIZE
+    await nextTick()
+    if (!isCurrent()) return
+    scrollToBottom()
+    await loadActiveGoods(controller.signal)
+  } catch (e) {
+    if (isCurrent()) {
+      conversationError.value = [400, 403, 404].includes(e.response?.status)
+        ? '会话不存在或暂不可访问，请选择其他会话。'
+        : '暂时无法读取会话，请稍后重试。'
+    }
+  } finally {
+    if (isCurrent()) {
+      opening.value = false
+      openController = null
+    }
+  }
+}
+
+function selectConversation(conv) {
+  const query = { goodsId: String(conv.goodsId), peerId: String(conv.peerId) }
+  if (route.query.goodsId === query.goodsId && route.query.peerId === query.peerId) return openConversation(conv)
+  return router.push({ path: '/messages', query })
+}
+
+function backToList() {
+  resetConversation()
+  if ('goodsId' in route.query || 'peerId' in route.query) router.replace({ path: '/messages' })
 }
 
 // 会话对应的商品详情：既给头部卡片用（图片/价格），也给 AI 摘要/议价提供商品信息
 const activeGoods = ref(null)
 
-async function loadActiveGoods() {
+async function loadActiveGoods(signal) {
   activeGoods.value = null
   const revision = conversationRevision
   if (!active.value?.goodsId) return null
   try {
     // 非在售商品对买家返回 404，历史会话仍可使用消息中保存的标题。
-    const { data } = await api.get(`/goods/${active.value.goodsId}`, { silent: true })
+    const { data } = await api.get(`/goods/${active.value.goodsId}`, { silent: true, signal })
     if (!alive || revision !== conversationRevision) return null
     activeGoods.value = data
     active.value.goodsTitle = data.title
@@ -155,25 +237,27 @@ function goGoods() {
 }
 
 // 从商品页「联系卖家」跳转过来时，会话可能还不存在，需要先补齐商品标题和卖家昵称
-async function resolveFromQuery() {
-  const goodsId = route.query.goodsId
-  const peerId = route.query.peerId
-  if (![goodsId, peerId].every(isRouteId)) return
-
-  const existing = conversations.value.find(c => c.goodsId === Number(goodsId) && c.peerId === Number(peerId))
-  if (existing) return openConversation(existing)
-  let peerName = ''
-  try {
-    const { data } = await api.get(`/users/${peerId}`)
-    peerName = data.username
-  } catch (e) { /* 忽略 */ }
-
-  await openConversation({ goodsId: Number(goodsId), peerId: Number(peerId), peerName })
+function resolveFromQuery() {
+  if (route.path !== '/messages') return
+  const { goodsId, peerId } = route.query
+  if (goodsId === undefined && peerId === undefined) {
+    resetConversation()
+    return
+  }
+  if (![goodsId, peerId].every(isRouteId)) {
+    resetConversation('会话参数无效，请选择其他会话。')
+    return
+  }
+  const goods = Number(goodsId), peer = Number(peerId)
+  const existing = conversations.value.find(c => c.goodsId === goods && c.peerId === peer)
+  return openConversation(existing || { goodsId: goods, peerId: peer })
 }
+
+watch(() => [route.query.goodsId, route.query.peerId], () => { void resolveFromQuery() })
 
 async function sendMessage() {
   const text = input.value.trim()
-  if (!text || !active.value || sending.value) return
+  if (!text || !active.value || !canSend.value || sending.value) return
   if (text.length > 1000) { ElMessage.warning('消息最多1000字'); return }
   if (!user.value) {
     ElMessage.warning('请先登录')
@@ -184,20 +268,25 @@ async function sendMessage() {
     toUserId: active.value.peerId,
     content: text
   }
-  const key = conversationKey()
+  const key = conversationKey(), revision = conversationRevision, accountId = user.value.id
+  const isCurrent = () => alive && revision === conversationRevision
+    && key === conversationKey() && user.value?.id === accountId
   sending.value = true
   try {
-    const { data } = await api.post('/messages', payload)
+    const { data } = await api.post('/messages', payload, { silent: true })
+    if (!isCurrent()) return
     if (data.success) {
-      if (key === conversationKey() && input.value.trim() === text) input.value = ''
+      if (input.value.trim() === text) input.value = ''
       await loadMessages()
-      await loadConversations()
+      if (isCurrent()) await loadConversations()
     } else {
       ElMessage.error(data.message || '发送失败')
     }
   } catch (e) {
-    // useApiRequest 已统一提示，未发送文字保留。
-  } finally { sending.value = false }
+    if (isCurrent()) ElMessage.error(friendlyError(e.response?.status, e.response?.data, '发送失败，请稍后重试'))
+  } finally {
+    if (isCurrent()) sending.value = false
+  }
 }
 
 // 把当前会话整理成 AI 服务认识的对话记录（mine = 我发的）
@@ -208,9 +297,35 @@ function currentTranscript() {
     .map(m => ({ role: m.fromUserId === user.value.id ? 'mine' : 'peer', content: String(m.content).slice(0, 1000) }))
 }
 
+function beginAssist() {
+  assistController?.abort()
+  const controller = new AbortController()
+  assistController = controller
+  const revision = conversationRevision, accountId = user.value?.id
+  const isCurrent = () => alive && assistController === controller
+    && revision === conversationRevision && user.value?.id === accountId && !controller.signal.aborted
+  return {
+    options: { timeout: AI_TIMEOUT, silent: true, signal: controller.signal },
+    isCurrent,
+    finish: () => {
+      if (isCurrent()) {
+        assistLoading.value = false
+        assistController = null
+      }
+    }
+  }
+}
+watch(assistVisible, visible => {
+  if (!visible) {
+    assistController?.abort()
+    assistController = null
+    assistLoading.value = false
+  }
+})
+
 // A5-1 对话摘要：总结与卖家的长对话，抽价格/见面约定/待确认事项
 async function doSummarize() {
-  if (!messages.value.length) {
+  if (!active.value || !messages.value.length) {
     ElMessage.warning('这个会话还没有消息，先聊两句吧')
     return
   }
@@ -220,13 +335,15 @@ async function doSummarize() {
   assistSummary.value = ''
   assistPoints.value = []
   assistMode.value = ''
+  const request = beginAssist()
   try {
     const goods = activeGoods.value
     const { data } = await api.post('/ai/summarize', {
       messages: currentTranscript(),
       goodsTitle: goods?.title || active.value.goodsTitle || '',
       goodsPrice: goods?.price ?? null
-    }, { timeout: AI_TIMEOUT })
+    }, request.options)
+    if (!request.isCurrent()) return
     if (!data.available) {
       ElMessage.error('AI 服务未启动，摘要暂时不可用')
       assistVisible.value = false
@@ -236,27 +353,31 @@ async function doSummarize() {
     assistPoints.value = data.points || []
     assistMode.value = data.mode
   } catch (e) {
+    if (!request.isCurrent()) return
     ElMessage.error('摘要生成失败')
     assistVisible.value = false
   } finally {
-    assistLoading.value = false
+    request.finish()
   }
 }
 
 // A5-2 议价话术：按商品价格给三档可直接发送的说法
 async function doNegotiate() {
+  if (!active.value) return
   assistType.value = 'negotiate'
   assistVisible.value = true
   assistLoading.value = true
   assistScripts.value = []
   assistMode.value = ''
+  const request = beginAssist()
   try {
     const goods = activeGoods.value
     const { data } = await api.post('/ai/negotiate', {
       goodsTitle: goods?.title || active.value.goodsTitle || '',
       goodsPrice: goods?.price ?? null,
       description: goods?.description || ''
-    }, { timeout: AI_TIMEOUT })
+    }, request.options)
+    if (!request.isCurrent()) return
     if (!data.available) {
       ElMessage.error('AI 服务未启动，话术暂时不可用')
       assistVisible.value = false
@@ -265,10 +386,11 @@ async function doNegotiate() {
     assistScripts.value = data.scripts || []
     assistMode.value = data.mode
   } catch (e) {
+    if (!request.isCurrent()) return
     ElMessage.error('话术生成失败')
     assistVisible.value = false
   } finally {
-    assistLoading.value = false
+    request.finish()
   }
 }
 
@@ -285,13 +407,13 @@ function modeText(mode) {
   return mode === 'api' ? 'AI 生成' : '规则模板'
 }
 
-onMounted(async () => {
+onMounted(() => {
   if (!user.value) return
-  await loadConversations()
-  await resolveFromQuery()
+  void loadConversations()
+  void resolveFromQuery()
   // 轮询刷新，模拟实时对话（演示用，无需 WebSocket）
   timer = setInterval(async () => {
-    if (refreshing || loading.value || olderLoading.value || document.hidden) return
+    if (refreshing || opening.value || loading.value || olderLoading.value || document.hidden) return
     refreshing = true
     try { await Promise.all([loadMessages({ quiet: true }), loadConversations()]) }
     finally { refreshing = false }
@@ -301,6 +423,8 @@ onMounted(async () => {
 onUnmounted(() => {
   alive = false
   conversationRevision++
+  openController?.abort()
+  assistController?.abort()
   if (timer) clearInterval(timer)
 })
 </script>
@@ -313,13 +437,13 @@ onUnmounted(() => {
       </el-empty>
     </div>
 
-    <div v-else class="msg-layout" :class="{ 'has-active': !!active }">
+    <div v-else class="msg-layout" :class="{ 'has-active': !!active, 'show-chat': !!active || opening || !!conversationError }">
       <!-- 会话列表 -->
       <aside class="conv-list">
         <div class="conv-head">我的消息</div>
         <el-empty v-if="conversations.length === 0" description="还没有会话" :image-size="56" />
         <div v-for="c in conversations" :key="c.goodsId + '-' + c.peerId" class="conv-item"
-          :class="{ active: isActive(c) }" @click="openConversation(c)">
+          :class="{ active: isActive(c) }" @click="selectConversation(c)">
           <div class="conv-title">{{ c.goodsTitle || '（商品信息缺失）' }}</div>
           <div class="conv-sub">{{ c.peerName }}：{{ c.lastContent }}</div>
           <div class="conv-time">{{ formatTime(c.lastTime, 'short') }}</div>
@@ -349,8 +473,8 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="chat-actions">
-              <el-button size="small" round @click="doSummarize">AI 摘要</el-button>
-              <el-button size="small" round type="primary" plain @click="doNegotiate">帮我砍价</el-button>
+              <el-button size="small" round :disabled="opening || assistLoading" @click="doSummarize">AI 摘要</el-button>
+              <el-button size="small" round type="primary" plain :disabled="opening || assistLoading" @click="doNegotiate">帮我砍价</el-button>
             </div>
           </div>
 
@@ -362,12 +486,26 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <p v-if="!canSend" class="conversation-unavailable" role="status">对方暂不可联系，可以查看历史消息。</p>
           <div class="chat-input">
-            <el-input v-model="input" placeholder="问一问成色、能不能便宜点…" @keyup.enter="sendMessage" />
-            <el-button type="primary" @click="sendMessage">发送</el-button>
+            <el-input v-model="input" :disabled="!canSend || sending" placeholder="问一问成色、能不能便宜点…" @keyup.enter="sendMessage" />
+            <el-button type="primary" :disabled="!canSend || sending" @click="sendMessage">发送</el-button>
           </div>
         </template>
 
+        <div v-else-if="opening" class="chat-placeholder">
+          <div>
+            <button type="button" class="chat-back" @click="backToList">← 会话列表</button>
+            <p role="status">正在读取会话…</p>
+          </div>
+        </div>
+        <div v-else-if="conversationError" class="chat-placeholder">
+          <div class="conversation-error">
+            <button type="button" class="chat-back" @click="backToList">← 会话列表</button>
+            <p role="status">{{ conversationError }}</p>
+            <el-button v-if="isRouteId(route.query.goodsId) && isRouteId(route.query.peerId)" @click="resolveFromQuery">重试</el-button>
+          </div>
+        </div>
         <div v-else class="chat-placeholder">
           <el-empty description="从左侧选择一个会话开始沟通" />
         </div>
@@ -385,7 +523,8 @@ onUnmounted(() => {
           </ul>
         </template>
         <template v-else>
-          <div class="assist-tip">按价格递进的三档话术，点「复制」直接发给卖家：</div>
+          <div v-if="activeGoods?.price === 0" class="assist-tip">0 元赠送：确认领取与交接方式。</div>
+          <div v-else class="assist-tip">按价格递进的三档话术，点「复制」直接发给卖家：</div>
           <div v-for="(s, i) in assistScripts" :key="i" class="script-item">
             <div class="script-label">{{ s.label }}</div>
             <div class="script-text">{{ s.text }}</div>
@@ -402,6 +541,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.conversation-unavailable { margin: 0; padding: 8px 16px; color: #666; font-size: 13px; }
+.conversation-error { text-align: center; color: #666; padding: 16px; }
 .msg-page { max-width: 1000px; margin: 0 auto; }
 .empty-wrap { background: #fff; border-radius: 12px; padding: 40px; }
 
@@ -594,8 +735,8 @@ onUnmounted(() => {
   }
 
   /* 主从切换的两个方向 */
-  .msg-layout.has-active .conv-list { display: none; }
-  .msg-layout:not(.has-active) .chat-area { display: none; }
+  .msg-layout.show-chat .conv-list { display: none; }
+  .msg-layout:not(.show-chat) .chat-area { display: none; }
 
   .chat-back {
     display: inline-flex;

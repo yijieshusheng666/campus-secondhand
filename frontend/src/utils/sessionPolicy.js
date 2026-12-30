@@ -43,7 +43,18 @@ export function isRouteId(value) {
   return typeof value === 'string' && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))
 }
 
+// Mirror Java PasswordPolicy: length in UTF-16 code units, well-formed
+// Unicode, Unicode Letter + Decimal_Number and BCrypt's 72-byte limit.
+// Keep the server authoritative (Unicode versions can differ by runtime).
+const DEFAULT_PASSWORDS = new Set([
+  'admin123', 'test123', '123456', '12345678', '123456789', 'password',
+  'password123', '123456789012', 'admin12345678', 'test12345678'
+])
+
 export function validStrongPassword(value) {
   return typeof value === 'string' && value.length >= 12 && value.length <= 64
-    && new TextEncoder().encode(value).length <= 72 && /[a-zA-Z]/.test(value) && /[0-9]/.test(value)
+    && !/[\uD800-\uDFFF]/u.test(value)
+    && new TextEncoder().encode(value).length <= 72
+    && !DEFAULT_PASSWORDS.has(value.toLowerCase())
+    && /\p{L}/u.test(value) && /\p{Nd}/u.test(value)
 }
