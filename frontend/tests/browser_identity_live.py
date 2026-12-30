@@ -213,7 +213,17 @@ def main():
             expect(student_dialog.get_by_text("不会保存为账号地址", exact=False)).to_be_visible()
             address = "隔离测试地址" + name
             address_posts = []
-            student.on("request", lambda r: address_posts.append(urlparse(r.url).path) if r.method in ("POST", "PUT", "PATCH", "DELETE") else None)
+            def address_request(r):
+                p = urlparse(r.url)
+                if p.netloc != parsed.netloc or p.scheme != parsed.scheme or not p.path.startswith("/api/"):
+                    return
+                if r.method in ("POST", "PUT", "PATCH", "DELETE"):
+                    # Only relevant same-origin address mutations or the exact
+                    # synthetic address marker in a request constitute an address write.
+                    payload_has_address = address in (r.post_data or "")
+                    if "address" in p.path.lower() or payload_has_address:
+                        address_posts.append((r.method, p.path))
+            student.on("request", address_request)
             student_dialog.get_by_placeholder("收货人").fill("隔离测试")
             student_dialog.get_by_placeholder("联系电话").fill("012-3456")
             student_dialog.get_by_placeholder("详细地址").fill(address)
@@ -221,7 +231,7 @@ def main():
             expect(student_dialog.get_by_text(address, exact=True)).to_be_visible()
             assert student.evaluate("""addr => !JSON.stringify(localStorage).includes(addr)
                 && !JSON.stringify(sessionStorage).includes(addr)""", address)
-            assert not address_posts
+            assert not address_posts, address_posts
             button(student_dialog, "删除").click()
             expect(button(messagebox(student), "确定")).to_be_visible()
             button(messagebox(student), "取消").click()
@@ -235,7 +245,7 @@ def main():
             button(student, "临时收货地址").click()
             expect(student_dialog.get_by_text("暂无临时地址，请在下方添加", exact=True)).to_be_visible()
             expect(student_dialog.get_by_text(address, exact=True)).to_have_count(0)
-            assert not address_posts
+            assert not address_posts, address_posts
             passed("temporary address clear disclosure; no persistent browser or server write; reload clears; Chinese cancel")
             assert not errors, errors
             assert not http_failures, http_failures
