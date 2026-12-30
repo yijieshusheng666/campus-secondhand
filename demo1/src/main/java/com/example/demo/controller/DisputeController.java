@@ -67,6 +67,19 @@ public class DisputeController {
             "page",b.page(),"size",b.size())));
     }
 
+    /** Fetch only the dispute history attached to this order after proving visibility. */
+    @GetMapping("/order/{orderId}")
+    public ResponseEntity<?> byOrder(@PathVariable Long orderId,
+        @RequestParam(defaultValue="1")int page,@RequestParam(defaultValue="50")int size) {
+        Order order=orderMapper.findById(orderId);
+        Long actor=AuthContext.requireUserId();
+        if(order==null||(!AuthContext.isAdmin()&&!actor.equals(order.getBuyerId())&&!actor.equals(order.getSellerId())))
+            return ResponseEntity.notFound().build();
+        PageBounds b=PageBounds.of(page,size);
+        return ResponseEntity.ok(ApiResponses.ok("ok",Map.of("data",view(disputeMapper.findOrderPage(orderId,b.size(),b.offset())),
+            "page",b.page(),"size",b.size())));
+    }
+
     @GetMapping("/pending")
     public ResponseEntity<?> pending(@RequestParam(defaultValue="1")int page,@RequestParam(defaultValue="50")int size) {
         if(!AuthContext.isAdmin())return forbidden();
@@ -157,9 +170,10 @@ public class DisputeController {
         if(!canRule(d,actor,LocalDateTime.now()))return conflict("请等待双方均提交证据或72小时举证期届满");
         String ruling=RequestUtils.textOf(body,"ruling"),note=RequestUtils.textOf(body,"note"),target;
         if(Dispute.RULING_BUYER.equals(ruling))target=OrderStateMachine.REFUNDED;
-        else if(Dispute.RULING_SELLER.equals(ruling))target=OrderStateMachine.REFUNDING.equals(order.getDisputeOriginStatus())
-            ?(OrderStateMachine.SHIPPED.equals(order.getRefundOriginStatus())?OrderStateMachine.SHIPPED:OrderStateMachine.PAID)
-            :OrderStateMachine.FINISHED;
+        else if(Dispute.RULING_SELLER.equals(ruling)){
+            target=OrderLifecycle.disputeSellerRulingTarget(order);
+            if(target==null)return conflict("历史订单未记录可靠的履约来源，无法自动恢复或模拟结算，请人工核实");
+        }
         else return bad("请选择合法裁定结果");
         if(note.isBlank()||note.length()>500)return bad("必须记录1-500字裁决理由");
         LocalDateTime now=LocalDateTime.now();
@@ -227,8 +241,17 @@ public class DisputeController {
             m.put("handlerName",nameOf(d.getHandlerId(),"平台"));
             LocalDateTime now=LocalDateTime.now();
             m.put("evidenceDeadline",deadline(d));m.put("appealDeadline",d.getHandledAt()==null?null:d.getHandledAt().plusDays(14));
+            int buyerEvidence=evidence.countEvidence(d.getId(),d.getInitiatorId());
+            int sellerEvidence=evidence.countEvidence(d.getId(),d.getRespondentId());
+            int mine=actor.equals(d.getInitiatorId())?buyerEvidence:actor.equals(d.getRespondentId())?sellerEvidence:0;
             m.put("evidence",safe);m.put("paymentMode","simulation");
-            m.put("canRule",canRule(d,actor,now));m.put("canAddEvidence",participant(d,actor)&&accepting(d,now)&&evidence.countEvidence(d.getId(),actor)<MAX_EVIDENCE);
+            m.put("serverNow",now);m.put("evidenceOpen",accepting(d,now));
+            m.put("buyerEvidenceCount",buyerEvidence);m.put("sellerEvidenceCount",sellerEvidence);
+            m.put("myEvidenceCount",mine);m.put("maxEvidencePerParticipant",MAX_EVIDENCE);
+            Order disputed=Dispute.STATUS_PENDING.equals(d.getStatus())?orderMapper.findById(d.getOrderId()):null;
+            m.put("sellerRulingOrderStatus",OrderLifecycle.disputeSellerRulingTarget(disputed));
+            m.put("canRule",disputed!=null&&OrderStateMachine.DISPUTED.equals(disputed.getStatus())&&canRule(d,actor,now,buyerEvidence,sellerEvidence));
+            m.put("canAddEvidence",participant(d,actor)&&accepting(d,now)&&mine<MAX_EVIDENCE);
             m.put("canAppeal",canAppeal(d,actor,now));m.put("canRespondAppeal",canRespondAppeal(d,actor));
             rows.add(m);
         }
@@ -239,8 +262,11 @@ public class DisputeController {
     private LocalDateTime deadline(Dispute d){return d.getCreatedAt().plusHours(72);}
     private boolean accepting(Dispute d,LocalDateTime now){return Dispute.STATUS_PENDING.equals(d.getStatus())&&now.isBefore(deadline(d));}
     private boolean canRule(Dispute d,Long actor,LocalDateTime now){
+        return canRule(d,actor,now,evidence.countEvidence(d.getId(),d.getInitiatorId()),evidence.countEvidence(d.getId(),d.getRespondentId()));
+    }
+    private boolean canRule(Dispute d,Long actor,LocalDateTime now,int buyerEvidence,int sellerEvidence){
         return AuthContext.isAdmin()&&!participant(d,actor)&&Dispute.STATUS_PENDING.equals(d.getStatus())&&
-            (!now.isBefore(deadline(d))||(evidence.countEvidence(d.getId(),d.getInitiatorId())>0&&evidence.countEvidence(d.getId(),d.getRespondentId())>0));
+            (!now.isBefore(deadline(d))||(buyerEvidence>0&&sellerEvidence>0));
     }
     private boolean canAppeal(Dispute d,Long actor,LocalDateTime now){
         boolean loser=(Dispute.RULING_BUYER.equals(d.getRuling())&&actor.equals(d.getRespondentId()))||

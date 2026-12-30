@@ -13,6 +13,7 @@ public interface DisputeMapper {
     Dispute findById(@Param("id") Long id);
     Dispute findByIdForUpdate(@Param("id") Long id);
     List<Dispute> findStatusPage(@Param("status") String status,@Param("limit") int limit,@Param("offset") long offset);
+    List<Dispute> findOrderPage(@Param("orderId") Long orderId,@Param("limit") int limit,@Param("offset") long offset);
     List<Dispute> findUserPage(@Param("userId") Long userId,@Param("limit") int limit,@Param("offset") long offset);
     int countAdverseRulings(@Param("userId") Long userId);
     int updateRuling(@Param("dispute") Dispute dispute,@Param("expected") String expected);

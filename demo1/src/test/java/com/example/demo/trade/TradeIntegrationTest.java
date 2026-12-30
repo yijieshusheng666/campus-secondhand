@@ -208,10 +208,29 @@ class TradeIntegrationTest {
         MvcResult create=mvc.perform(body(post("/api/disputes"),buyer,Map.of("orderId",order,"reason","未收到货","detail","测试说明")))
              .andExpect(status().isOk()).andReturn();
         long d=id(create,"disputeId");
+        mvc.perform(get("/api/orders").cookie(buyer.session())).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].hasDispute").value(true));
+        mvc.perform(get("/api/orders").param("role","seller").cookie(seller.session())).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].hasDispute").value(true));
+        mvc.perform(get("/api/disputes/order/"+order).cookie(stranger.session())).andExpect(status().isNotFound());
+        mvc.perform(get("/api/disputes/order/"+order).cookie(buyer.session())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].id").value(d))
+            .andExpect(jsonPath("$.data[0].buyerEvidenceCount").value(1))
+            .andExpect(jsonPath("$.data[0].sellerEvidenceCount").value(0))
+            .andExpect(jsonPath("$.data[0].canAddEvidence").value(true))
+            .andExpect(jsonPath("$.data[0].canRule").value(false))
+            .andExpect(jsonPath("$.data[0].evidenceDeadline").isString());
+        mvc.perform(get("/api/disputes/order/"+order).cookie(admin.session())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].canRule").value(false))
+            .andExpect(jsonPath("$.data[0].canAddEvidence").value(false))
+            .andExpect(jsonPath("$.data[0].sellerRulingOrderStatus").value(OrderStateMachine.FINISHED));
         mvc.perform(body(post("/api/disputes/"+d+"/evidence"),stranger,Map.of("kind","description","content","越权"))).andExpect(status().isNotFound());
         mvc.perform(body(post("/api/disputes/"+d+"/rule"),admin,Map.of("ruling",Dispute.RULING_BUYER,"note","等待双方"))).andExpect(status().isConflict());
         mvc.perform(multipart("/api/disputes/"+d+"/evidence/image").file(picture("file")).param("content","交付图片")
             .cookie(seller.session()).header("X-CSRF-Guard","1")).andExpect(status().isOk());
+        mvc.perform(get("/api/disputes/order/"+order).cookie(admin.session())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].sellerEvidenceCount").value(1))
+            .andExpect(jsonPath("$.data[0].canRule").value(true));
         long e=db.queryForObject("SELECT id FROM dispute_evidence WHERE dispute_id=? AND kind='image'",Long.class,d);
         String url="/api/disputes/"+d+"/evidence/"+e+"/image";
         mvc.perform(get(url).cookie(stranger.session())).andExpect(status().isNotFound());
@@ -231,6 +250,10 @@ class TradeIntegrationTest {
         mvc.perform(body(post("/api/disputes/"+d+"/appeal"),seller,Map.of("content","重复申诉"))).andExpect(status().isConflict());
         mvc.perform(body(post("/api/disputes/"+d+"/appeal-response"),admin,Map.of("content","已复核证据"))).andExpect(status().isOk());
         mvc.perform(get("/api/disputes").cookie(buyer.session())).andExpect(status().isOk()).andExpect(jsonPath("$.data[0].evidence").isArray());
+        mvc.perform(get("/api/disputes/order/"+order).cookie(seller.session())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].canAddEvidence").value(false))
+            .andExpect(jsonPath("$.data[0].canAppeal").value(false))
+            .andExpect(jsonPath("$.data[0].evidence[?(@.kind == 'appeal_response')]").isNotEmpty());
         assertEquals(1,((Number)credit.summaryOf(seller.id()).get("adverseRulings")).intValue());
     }
 

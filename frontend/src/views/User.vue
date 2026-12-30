@@ -7,6 +7,7 @@ import { useApiRequest } from '../composables/useApiRequest'
 import request from '../api'
 import { useAddressBook } from '../composables/useAddressBook'
 import ReviewDialog from '../components/ReviewDialog.vue'
+import DisputeWorkbench from '../components/DisputeWorkbench.vue'
 import { statusIcon, escrowIcon, actionIcon } from '../icons'
 import { escrowTag, statusTag } from '../constants/order'
 import { GOODS_STATUS_TAG } from '../constants/goods'
@@ -408,6 +409,13 @@ async function batchOffShelf() {
   }
 }
 
+const saleEvidenceVisible = ref(false)
+const saleEvidenceOrderId = ref(null)
+function openSaleEvidence(order) {
+  saleEvidenceOrderId.value = order.id
+  saleEvidenceVisible.value = true
+}
+
 // 售出记录（卖家视角）
 async function loadSales() {
   if (!user.value) return
@@ -669,7 +677,9 @@ onBeforeUnmount(() => {
           <div class="sale-price">¥{{ order.goodsPrice }}</div>
           <div class="sale-line">收货人：{{ order.receiver }} {{ order.phone }} / {{ order.address }}</div>
           <div class="sale-time">下单时间：{{ formatTime(order.createdAt) }}</div>
-          <div class="sale-actions" v-if="sellerActions(order).length || order.status === '已完成'">
+            <div class="sale-actions" v-if="sellerActions(order).length || order.status === '已完成' || order.hasDispute || order.status === '仲裁中'">
+              <el-button v-if="order.hasDispute || order.status === '仲裁中'" size="small" plain type="warning"
+                @click="openSaleEvidence(order)">纠纷记录与举证</el-button>
             <el-tag v-if="order.status === '已完成' && reviewedOrderIds.has(order.id)"
               size="small" type="success">已评价买家</el-tag>
             <el-button v-else-if="order.status === '已完成'" size="small" type="primary" plain
@@ -802,6 +812,8 @@ onBeforeUnmount(() => {
   <!-- B3 评价买家：与 Orders.vue 共用同一个 ReviewDialog 组件 -->
   <ReviewDialog v-model="saleReviewVisible" :order="saleReviewOrder" :user-id="user.id"
     target="买家" @submitted="onSaleReviewed" />
+  <DisputeWorkbench v-if="saleEvidenceVisible" v-model="saleEvidenceVisible"
+    :order-id="saleEvidenceOrderId" @updated="loadSales" />
   </template>
 </template>
 

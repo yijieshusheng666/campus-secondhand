@@ -117,6 +117,7 @@ public class OrderController {
         extras.put("paymentMode", "simulation");
         extras.put("escrowDisplay",order.getEscrowDisplay());
         extras.put("expiresAt", order.getExpiresAt());
+        extras.put("paymentRemainingSeconds", order.getPaymentRemainingSeconds());
         return ResponseEntity.ok(ApiResponses.ok(
                 "下单成功，请在30分钟内完成模拟付款（不产生真实资金交易）", extras));
     }
@@ -213,6 +214,7 @@ public class OrderController {
         extras.put("paymentMode", "simulation");
         extras.put("escrowDisplay",order.getEscrowDisplay());
         extras.put("expiresAt", order.getExpiresAt());
+        extras.put("paymentRemainingSeconds", order.getPaymentRemainingSeconds());
         return ResponseEntity.ok(ApiResponses.ok(
                 "订单状态已更新为「" + target + "」", extras));
     }

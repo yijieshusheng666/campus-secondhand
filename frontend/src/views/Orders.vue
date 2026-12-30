@@ -1,12 +1,14 @@
 <script setup>
 import { getPages } from '../utils/pages.js'
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
 import { escrowTag, statusTag } from '../constants/order'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import ReviewDialog from '../components/ReviewDialog.vue'
+import DisputeWorkbench from '../components/DisputeWorkbench.vue'
+import { snapshotPaymentDeadline, paymentSecondsLeft, paymentCountdown } from '../utils/paymentDeadline.js'
 import { statusIcon, escrowIcon, actionIcon } from '../icons'
 import { formatTime } from '../utils/format'
 
@@ -14,6 +16,20 @@ const router = useRouter()
 const orders = ref([])
 const loading = ref(false)
 const user = useCurrentUser()
+const paymentNow = ref(performance.now())
+let paymentTimer = null
+const evidenceVisible = ref(false)
+const evidenceOrderId = ref(null)
+function openEvidence(order) {
+  evidenceOrderId.value = order.id
+  evidenceVisible.value = true
+}
+function remainingSeconds(order) {
+  return paymentSecondsLeft(order.deadlineSnapshot, paymentNow.value)
+}
+function paymentExpired(order) {
+  return order.status === '待付款' && remainingSeconds(order) === 0
+}
 
 const ordersApi = useApiRequest('订单操作失败')
 const disputeApi = useApiRequest('提交失败，请检查后端服务')
@@ -27,7 +43,11 @@ async function loadOrders() {
   loading.value = true
   try {
     const { data } = await getPages(ordersApi, '/orders', { params: { role: 'buyer' } })
-    orders.value = Array.isArray(data) ? data : []
+    const observedAt = performance.now()
+    paymentNow.value = observedAt
+    orders.value = Array.isArray(data) ? data.map(order => ({
+      ...order, deadlineSnapshot: snapshotPaymentDeadline(order, observedAt)
+    })) : []
   } catch (e) {
     // useApiRequest 已统一提示
   } finally {
@@ -65,6 +85,7 @@ function openDispute(order) {
 }
 
 async function submitDispute() {
+  if (disputeSubmitting.value || !disputeOrder.value?.id) return
   disputeSubmitting.value = true
   try {
     const { data } = await disputeApi.post('/disputes', {
@@ -77,6 +98,7 @@ async function submitDispute() {
       disputeVisible.value = false
       await loadOrders()
       loadReviewedFlags()
+      openEvidence(disputeOrder.value)
     } else {
       ElMessage.error(data.message || '提交失败')
     }
@@ -88,6 +110,11 @@ async function submitDispute() {
 }
 
 async function handleAction(order, action) {
+  if (action.status === '待发货' && paymentExpired(order)) {
+    ElMessage.warning('订单支付预留时间已结束，请刷新订单状态后重新下单')
+    await loadOrders()
+    return
+  }
   // 申请平台介入要带理由，交给纠纷弹窗处理
   if (action.status === '仲裁中') {
     openDispute(order)
@@ -111,7 +138,9 @@ async function handleAction(order, action) {
       ElMessage.error(data.message || '操作失败')
     }
   } catch (e) {
-    // useApiRequest 已统一提示
+    // State transitions can legitimately race with order expiry or the counterparty.
+    // Refresh server state, without claiming the failed transition succeeded.
+    if (e.response?.status === 409) await loadOrders()
   }
 }
 
@@ -140,9 +169,11 @@ function onReviewed() {
 
 onMounted(async () => {
   if (!user.value) return
+  paymentTimer = setInterval(() => { paymentNow.value = performance.now() }, 1000)
   await loadOrders()
   loadReviewedFlags()
 })
+onBeforeUnmount(() => { if (paymentTimer) clearInterval(paymentTimer) })
 </script>
 
 <template>
@@ -154,6 +185,10 @@ onMounted(async () => {
     </div>
 
     <div v-else v-loading="loading">
+      <div class="orders-summary">
+        <el-alert title="本平台只记录模拟付款、退款和结算，不扣款，不涉及真实资金。" type="info" :closable="false" />
+        <el-button :loading="loading" size="small" @click="loadOrders">刷新订单状态</el-button>
+      </div>
       <el-empty v-if="!loading && orders.length === 0" description="暂无订单" />
       <el-card v-for="order in orders" :key="order.id" class="order-card" shadow="never">
         <div class="order-header">
@@ -180,6 +215,11 @@ onMounted(async () => {
           <div><strong>收货人：</strong>{{ order.receiver }} {{ order.phone }}</div>
           <div><strong>地址：</strong>{{ order.address }}</div>
         </div>
+        <div v-if="order.status === '待付款'" class="payment-deadline">
+          <span>模拟付款截止：{{ formatTime(order.expiresAt) || '待查询' }}（服务器时间）</span>
+          <strong v-if="remainingSeconds(order) !== null && !paymentExpired(order)">剩余 {{ paymentCountdown(remainingSeconds(order)) }}</strong>
+          <span v-else-if="paymentExpired(order)" role="status">预留时间已结束，订单最终状态以服务器为准，请刷新状态。</span>
+        </div>
         <div class="order-footer">
           <span class="order-time">下单时间：{{ formatTime(order.createdAt) }}</span>
           <div class="order-actions">
@@ -187,11 +227,14 @@ onMounted(async () => {
             <el-button v-for="a in myActions(order)" :key="a.status" size="small"
               :type="a.status === '已取消' || a.status === '退款中' ? 'danger' : 'primary'"
               :plain="a.status === '已取消' || a.status === '退款中'"
+              :disabled="a.status === '待发货' && paymentExpired(order)"
               @click="handleAction(order, a)">
               <img  loading="lazy" v-if="actionIcon(a.label)" class="btn-icon" :src="actionIcon(a.label)" alt="">{{ a.label }}
             </el-button>
             <span v-if="order.status === '退款中'" class="order-hint">等待卖家处理退款</span>
-            <span v-if="order.status === '仲裁中'" class="order-hint">平台处理中，货款已冻结</span>
+            <span v-if="order.status === '仲裁中'" class="order-hint">平台处理中，模拟交易状态被冻结</span>
+            <el-button v-if="order.hasDispute || order.status === '仲裁中'" size="small" plain type="warning"
+              @click="openEvidence(order)">纠纷记录与举证</el-button>
             <template v-if="order.status === '已完成'">
               <el-tag v-if="reviewedOrders.has(order.id)" size="small" type="success">已评价</el-tag>
               <el-button v-else size="small" type="primary" plain @click="openReview(order)">
@@ -207,6 +250,9 @@ onMounted(async () => {
     <ReviewDialog v-if="user" v-model="reviewVisible" :order="reviewOrder" :user-id="user.id"
       target="卖家" @submitted="onReviewed" />
 
+    <DisputeWorkbench v-if="user && evidenceVisible" v-model="evidenceVisible"
+      :order-id="evidenceOrderId" @updated="loadOrders" />
+
     <!-- B4 申请平台介入 -->
     <el-dialog v-model="disputeVisible" title="申请平台介入" width="440px">
       <div class="dispute-body">
@@ -220,7 +266,7 @@ onMounted(async () => {
         <el-input v-model="disputeForm.detail" type="textarea" :rows="3" maxlength="500" show-word-limit
           placeholder="说明一下具体情况，比如货物与描述不符的地方（选填）" />
         <p class="dispute-note">
-          提交后订单进入「仲裁中」，货款冻结在平台，由平台管理员裁定。
+          提交后订单进入「仲裁中」，仅冻结模拟交易状态；双方可在 72 小时内通过「纠纷记录与举证」提交证据，平台依据证据裁定。
         </p>
       </div>
       <template #footer>
@@ -233,6 +279,10 @@ onMounted(async () => {
 
 <style scoped>
 .orders-page { max-width: 800px; margin: 0 auto; }
+.orders-summary { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+.orders-summary .el-alert { flex:1 1 280px; }
+.payment-deadline { display:flex; align-items:center; flex-wrap:wrap; gap:8px; color:var(--el-color-warning-dark-2); margin-top:12px; font-size:13px; }
+.order-footer, .order-actions { flex-wrap:wrap; }
 .empty-wrap { background: #fff; border-radius: 8px; padding: 40px; }
 .order-card { margin-bottom: 16px; }
 .order-header {

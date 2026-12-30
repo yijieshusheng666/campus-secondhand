@@ -25,6 +25,11 @@ public class Order {
     private String refundOriginStatus;
     private String disputeOriginStatus;
     private int shippingDataVersion;
+    // Computed by participant list queries; never accepted from request bodies.
+    private boolean hasDispute;
+
+    public boolean isHasDispute(){return hasDispute;}
+    public void setHasDispute(boolean value){hasDispute=value;}
 
     @com.fasterxml.jackson.annotation.JsonIgnore
     public int getShippingDataVersion(){return shippingDataVersion;}
@@ -53,6 +58,16 @@ public class Order {
     }
     public LocalDateTime getExpiresAt() {
         return createdAt==null?null:createdAt.plusMinutes(com.example.demo.service.OrderLifecycle.HOLD_MINUTES);
+    }
+
+    /** Remaining time originates on the server, independent of browser clock or timezone. */
+    public Long getPaymentRemainingSeconds() { return paymentRemainingSecondsAt(LocalDateTime.now()); }
+    public Long paymentRemainingSecondsAt(LocalDateTime now) {
+        if (!OrderStateMachine.PENDING_PAY.equals(status)) return null;
+        LocalDateTime expires=getExpiresAt();
+        if(expires==null||!now.isBefore(expires)) return 0L;
+        java.time.Duration remaining=java.time.Duration.between(now,expires);
+        return remaining.getSeconds()+(remaining.getNano()>0?1:0);
     }
 
     /** 老数据没有资金状态字段，按订单状态推导，保证展示一致。 */
@@ -86,6 +101,9 @@ public class Order {
      */
     public List<Map<String, String>> getNextActions() {
         List<Map<String,String>> actions=OrderStateMachine.nextActions(status);
+        if(OrderStateMachine.PENDING_PAY.equals(status)
+            && com.example.demo.service.OrderLifecycle.expired(this,LocalDateTime.now()))
+            return actions.stream().filter(a->!OrderStateMachine.PAID.equals(a.get("status"))).toList();
         if(OrderStateMachine.REFUNDING.equals(status))
             return actions.stream().filter(a->!java.util.Set.of(OrderStateMachine.PAID,OrderStateMachine.SHIPPED).contains(a.get("status"))
                 ||java.util.Objects.equals(refundOriginStatus,a.get("status"))).toList();

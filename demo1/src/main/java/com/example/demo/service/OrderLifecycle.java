@@ -30,6 +30,18 @@ public class OrderLifecycle {
         return order.getCreatedAt()==null||!now.isBefore(order.getCreatedAt().plusMinutes(HOLD_MINUTES));
     }
 
+    /** Dismissing a dispute restores only the recorded fulfilment state. Unknown legacy origins
+     * must never be assumed to mean shipped (which would incorrectly finish a transaction). */
+    public static String disputeSellerRulingTarget(Order order) {
+        if(order==null || !OrderStateMachine.DISPUTED.equals(order.getStatus()))return null;
+        if(OrderStateMachine.SHIPPED.equals(order.getDisputeOriginStatus()))return OrderStateMachine.FINISHED;
+        if(OrderStateMachine.REFUNDING.equals(order.getDisputeOriginStatus())) {
+            String origin=order.getRefundOriginStatus();
+            if(OrderStateMachine.PAID.equals(origin)||OrderStateMachine.SHIPPED.equals(origin))return origin;
+        }
+        return null;
+    }
+
     @Transactional(propagation=Propagation.MANDATORY)
     public void created(Order order) {
         events.append(order.getId(),order.getBuyerId(),null,order.getStatus(),order.getEscrowStatus(),
@@ -50,10 +62,8 @@ public class OrderLifecycle {
             order.setRefundOriginStatus(null);
         }
         if(OrderStateMachine.DISPUTED.equals(current)&&!OrderStateMachine.REFUNDED.equals(target)) {
-            String permitted=OrderStateMachine.REFUNDING.equals(order.getDisputeOriginStatus())
-                ?(OrderStateMachine.SHIPPED.equals(order.getRefundOriginStatus())?OrderStateMachine.SHIPPED:OrderStateMachine.PAID)
-                :OrderStateMachine.FINISHED;
-            if(!permitted.equals(target))throw new ResponseStatusException(HttpStatus.CONFLICT,"纠纷裁定不得错误改变履约状态");
+            String permitted=disputeSellerRulingTarget(order);
+            if(permitted==null||!permitted.equals(target))throw new ResponseStatusException(HttpStatus.CONFLICT,"纠纷裁定不得错误改变履约状态");
             order.setRefundOriginStatus(null);order.setDisputeOriginStatus(null);
         }
         if(OrderStateMachine.REFUNDING.equals(target)) order.setRefundOriginStatus(current);

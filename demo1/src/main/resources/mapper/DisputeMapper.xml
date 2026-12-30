@@ -22,6 +22,10 @@
       SELECT <include refid="cols"/> FROM disputes WHERE initiator_id=#{userId} OR respondent_id=#{userId}
       ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
     </select>
+    <select id="findOrderPage" resultType="com.example.demo.entity.Dispute">
+      SELECT <include refid="cols"/> FROM disputes WHERE order_id=#{orderId}
+      ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
     <select id="countAdverseRulings" resultType="int">
       SELECT COUNT(*) FROM disputes WHERE status='已处理' AND handled_at &gt;= DATE_SUB(NOW(), INTERVAL 365 DAY)
       AND ((ruling='支持买家' AND respondent_id=#{userId}) OR (ruling='驳回买家' AND initiator_id=#{userId}))
