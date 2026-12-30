@@ -11,6 +11,10 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import request, { friendlyError } from '../../api'
 import { categories as categoryList, loadCategories } from '../../categories'
 import { GOODS_STATUSES, GOODS_STATUS_TAG } from '../../constants/goods'
+import { useCurrentUser } from '../../composables/useCurrentUser'
+import { goodsAuditBlockReason } from '../../utils/goodsAuditPolicy'
+
+const currentUser = useCurrentUser()
 
 const goods = ref([])
 const loading = ref(false)
@@ -72,7 +76,19 @@ function errorMessage(e, fallback) {
   return friendlyError(e?.response?.status, e?.response?.data, fallback)
 }
 
-async function doAudit(g, approved, reason) {
+function auditBlockReason(g) {
+  return goodsAuditBlockReason(currentUser.value, g)
+}
+
+function canStartAudit(g) {
+  const reason = auditBlockReason(g)
+  if (reason) ElMessage.warning(reason)
+  return !reason
+}
+
+async function doAudit(g, approved, reason, reviewerId) {
+  // A confirmation opened by an earlier session must not act as a new admin.
+  if (currentUser.value?.id !== reviewerId || !canStartAudit(g)) return
   loading.value = true
   try {
     const { data } = await request.put(`/admin/goods/${g.id}/audit`, { approved, reason })
@@ -87,13 +103,17 @@ async function doAudit(g, approved, reason) {
 }
 
 async function approveOne(g) {
+  if (!canStartAudit(g)) return
+  const reviewerId = currentUser.value.id
   try {
     await ElMessageBox.confirm(`确定通过「${g.title}」的审核并上架吗？`, '审核通过', { type: 'success' })
   } catch { return }
-  await doAudit(g, true)
+  await doAudit(g, true, undefined, reviewerId)
 }
 
 async function rejectOne(g) {
+  if (!canStartAudit(g)) return
+  const reviewerId = currentUser.value.id
   let reason
   try {
     const { value } = await ElMessageBox.prompt('请输入驳回原因（会展示给卖家）', '驳回商品', {
@@ -104,7 +124,7 @@ async function rejectOne(g) {
     })
     reason = value.trim()
   } catch { return }
-  await doAudit(g, false, reason)
+  await doAudit(g, false, reason, reviewerId)
 }
 
 async function changeStatus(g, status) {
@@ -235,8 +255,11 @@ onMounted(async () => {
             <template #default="{ row }">
               <el-button size="small" text @click="preview(row)">详情</el-button>
               <template v-if="row.status === '待审核'">
-                <el-button size="small" text type="success" @click="approveOne(row)">通过</el-button>
-                <el-button size="small" text type="danger" @click="rejectOne(row)">驳回</el-button>
+                <span v-if="auditBlockReason(row)" class="audit-block-reason">{{ auditBlockReason(row) }}</span>
+                <template v-else>
+                  <el-button size="small" text type="success" @click="approveOne(row)">通过</el-button>
+                  <el-button size="small" text type="danger" @click="rejectOne(row)">驳回</el-button>
+                </template>
               </template>
               <el-button v-else-if="row.status === '在售'" size="small" text type="danger"
                 @click="changeStatus(row, '已下架')">下架</el-button>
@@ -260,6 +283,7 @@ onMounted(async () => {
             {{ detailRow.status || '在售' }}
           </el-tag>
           <span v-if="detailRow.rejectReason" class="reject-reason">驳回原因：{{ detailRow.rejectReason }}</span>
+          <div v-if="detailRow.status === '待审核' && auditBlockReason(detailRow)" class="audit-block-reason">{{ auditBlockReason(detailRow) }}</div>
         </el-descriptions-item>
         <el-descriptions-item label="卖家 ID">#{{ detailRow.userId }}</el-descriptions-item>
         <el-descriptions-item label="发布时间">{{ fmt(detailRow.createdAt) }}</el-descriptions-item>
@@ -305,6 +329,7 @@ onMounted(async () => {
    否则超长描述会把弹窗撑得很高、滚动条忽隐忽现，那又会变成另一种抖动 */
 .desc-text { white-space: pre-wrap; line-height: 1.6; display: block;
   max-height: 180px; overflow-y: auto; }
+.audit-block-reason { color: var(--el-text-color-secondary); font-size: 12px; white-space: normal; }
 .reject-reason { font-size: 12px; color: var(--el-color-danger); margin-left: 8px; }
 .audit-list { margin-top: 14px; }
 .audit-list h4 { margin: 0 0 8px; font-size: 13px; color: var(--ink-color); }

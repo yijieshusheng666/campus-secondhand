@@ -102,6 +102,22 @@ public final class AiInputs {
         return data;
     }
 
+    /** The path is the immutable resource identity. Missing optional metadata
+     * is left absent so the upstream locked update preserves it. */
+    public static Map<String, Object> knowledgeUpdate(String pathId, Map<?, ?> body) {
+        id(pathId);
+        if (body == null) throw invalid("知识条目");
+        if (body.containsKey("id") && !pathId.equals(body.get("id")))
+            throw new AiClient.RequestFailure(400, "不能修改知识 ID");
+        Map<String, Object> data = knowledge(body);
+        if (!data.containsKey("shard")) throw invalid("shard");
+        for (String field : List.of("tags", "source", "updated")) {
+            if (!body.containsKey(field)) data.remove(field);
+        }
+        data.put("id", pathId);
+        return data;
+    }
+
     public static String id(String id) {
         if (id == null || !id.matches("[A-Za-z0-9_-]{1,80}")) throw invalid("id");
         return id;

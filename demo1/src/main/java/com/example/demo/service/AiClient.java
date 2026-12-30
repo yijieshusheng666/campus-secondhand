@@ -90,6 +90,7 @@ public class AiClient {
         return switch (status) {
             case 400, 422 -> new RequestFailure(400, "AI 请求参数不符合要求");
             case 404 -> new RequestFailure(404, "所请求的 AI 资源不存在");
+            case 409 -> new RequestFailure(409, "AI 资源冲突，请刷新后重试");
             case 413 -> new RequestFailure(413, "AI 请求内容过大");
             case 429 -> new RequestFailure(429, "AI 服务调用过于频繁，请稍后再试");
             case 503 -> new RequestFailure(503, "AI 服务暂不可用");

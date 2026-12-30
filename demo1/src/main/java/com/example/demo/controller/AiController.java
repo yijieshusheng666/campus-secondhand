@@ -399,9 +399,28 @@ public class AiController {
     }
 
     @PostMapping("/ops/kb/entries")
-    public ResponseEntity<?> kbSave(@RequestBody Map<String, Object> body) {
+    public ResponseEntity<?> kbCreate(@RequestBody Map<String, Object> body) {
         requireAdmin();
-        return ops(HttpMethod.POST, "/ai/ops/kb/entries", AiInputs.knowledge(body));
+        try {
+            return ops(HttpMethod.POST, "/ai/ops/kb/entries", AiInputs.knowledge(body));
+        } catch (AiClient.RequestFailure failure) {
+            if (failure.getStatus() == 409)
+                throw new AiClient.RequestFailure(409, "知识 ID 已存在，请更换新增 ID 或使用编辑功能");
+            throw failure;
+        }
+    }
+
+    @PutMapping("/ops/kb/entries/{id}")
+    public ResponseEntity<?> kbUpdate(@PathVariable("id") String id, @RequestBody Map<String, Object> body) {
+        requireAdmin();
+        Map<String, Object> checked = AiInputs.knowledgeUpdate(id, body);
+        try {
+            return ops(HttpMethod.PUT, "/ai/ops/kb/entries/" + id, checked);
+        } catch (AiClient.RequestFailure failure) {
+            if (failure.getStatus() == 404)
+                throw new AiClient.RequestFailure(404, "知识条目已不存在，请刷新列表后重试");
+            throw failure;
+        }
     }
 
     @PostMapping("/ops/kb/reindex")

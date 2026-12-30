@@ -44,7 +44,9 @@ public class AiRequestBoundsFilter extends OncePerRequestFilter {
         if (path == null || path.isBlank()) path = request.getRequestURI().substring(request.getContextPath().length());
         // Path mapping in Spring may ignore matrix parameters; body cap must not be bypassed by them.
         path = path.replaceAll(";[^/]*", "");
-        if (!"POST".equals(request.getMethod()) || !(path.startsWith("/api/ai/") || "/api/recommend".equals(path))) {
+        String method = request.getMethod();
+        if (!("POST".equals(method) || "PUT".equals(method)) ||
+                !(path.startsWith("/api/ai/") || "/api/recommend".equals(path))) {
             chain.doFilter(request, response);
             return;
         }

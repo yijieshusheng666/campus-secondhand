@@ -34,6 +34,14 @@ MAX_ENTRIES = 2000
 VECTOR_TEXT_TEMPLATE = "{title} {tags} {content}"
 
 
+class KnowledgeAlreadyExists(ValueError):
+    """A single-entry create may never overwrite a record."""
+
+
+class KnowledgeNotFound(ValueError):
+    """A single-entry update may never create a record."""
+
+
 def synchronized(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
@@ -230,11 +238,25 @@ class KnowledgeBase:
         return True
 
     @synchronized
-    def upsert(self, doc_id, entry):
+    def create(self, doc_id, entry):
+        if doc_id in self.entries:
+            raise KnowledgeAlreadyExists("Knowledge identifier already exists")
         raw = copy.deepcopy(self._raw)
-        created = self._stage_upsert(raw, doc_id, entry)
+        self._stage_upsert(raw, doc_id, entry)
         self._commit(raw)
-        return created
+
+    @synchronized
+    def update(self, doc_id, entry):
+        existing = self.entries.get(doc_id)
+        if existing is None:
+            raise KnowledgeNotFound("Knowledge identifier does not exist")
+        if entry["shard"] != existing["shard"]:
+            raise ValueError("Cannot change knowledge shard")
+        # Keep optional metadata that was not supplied by an editor. Check
+        # existence and shard under the same lock as the catalog/index commit.
+        raw = copy.deepcopy(self._raw)
+        self._stage_upsert(raw, doc_id, {**existing, **entry})
+        self._commit(raw)
 
     @synchronized
     def import_entries(self, entries):

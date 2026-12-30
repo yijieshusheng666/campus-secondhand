@@ -98,6 +98,14 @@ class AiClientTest {
         }
     }
 
+    @Test void knowledgeConflictRemains409WithoutForwardingUpstreamError() {
+        server.createContext("/ai/ops/kb/entries", e -> reply(e, 409, "application/json", "{\"detail\":\"private:8000 password\"}"));
+        var conflict = assertThrows(AiClient.RequestFailure.class,
+                () -> client.json(HttpMethod.POST, "/ai/ops/kb/entries", Map.of("id", "original")));
+        assertEquals(409, conflict.getStatus());
+        assertFalse(conflict.getMessage().contains("private"));
+    }
+
     private record AutoCloseableClient(AiClient client) implements AutoCloseable {
         @Override public void close() { client.close(); }
     }

@@ -181,7 +181,7 @@ def test_knowledge_write_failure_does_not_publish_partial_state(monkeypatch):
         raise OSError("disk unavailable")
     monkeypatch.setattr(kb_module,"_atomic_json",failure)
     with pytest.raises(OSError):
-        knowledge.upsert("bad-write", {"title":"测试","content":"测试","shard":"faq"})
+        knowledge.create("bad-write", {"title":"测试","content":"测试","shard":"faq"})
     assert knowledge.count() == before and not knowledge.entry("bad-write")
 
 

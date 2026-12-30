@@ -67,7 +67,8 @@ Java 根据当前认证账号的数据生成最多8000字符的 JSON 字符串 `
 `/ai/ops` 下所有读写、统计和 CSV 出口强制内部鉴权。POST/DELETE 写操作另需可信的 `X-Operator`。
 
 - `GET /kb/shards`、`GET /kb/entries?shard=&q=&limit=&offset=`：已限定5分片和查询长度，总目录最多2000条。
-- `POST /kb/entries`、`DELETE /kb/entries/{id}`、`POST /kb/import`：ID 使用 UUID 或经验证 ID，批量100条、标签≤30×80字、标题≤200字、内容≤8000字；批量更新原子提交。
+- `POST /kb/entries` 仅新增（ID 留空自动生成；已有 ID 返回 409，不覆盖）；`PUT /kb/entries/{id}` 仅更新现有条目（路径 ID 固定；若提供正文 ID 必须一致；分片必填且不可改变；不存在返回 404）。单条旧 POST upsert 调用者应改用 PUT 更新。省略可选元数据保留原值；明确提供空值则按字段原有规则清除或取默认值。
+- `DELETE /kb/entries/{id}`、`POST /kb/import`：显式批量导入仍支持按 ID 更新，同一批次重复 ID 或跨分片移动会拒绝整批。ID 使用 UUID 或经验证 ID，批量100条、标签≤30×80字、标题≤200字、内容≤8000字；批量更新原子提交。
 - `POST /kb/reindex`：从持久目录重建混合索引。
 - `GET /kb/entries.csv`、`GET /kb/audit?limit=`、`GET /stats/summary`、`GET /stats/top-questions`、`GET /stats/misses` 及 CSV：读取鉴权、CSV 单元格公式注入防护、日志和统计读取有界。
 

@@ -131,14 +131,23 @@ async function refreshAll() {
 const kbAdvanced = ref([])
 const dialogVisible = ref(false)
 const saving = ref(false)
+// Explicit lifecycle. An existing row's ID and shard are the target identity,
+// never derived from editable inputs or whether an optional ID has text.
+const editingIdentity = ref(null)
 const form = reactive({ id: '', shard: 'faq', title: '', content: '', tags: '', source: '', updated: '' })
 
 function openCreate(seed = {}) {
+  editingIdentity.value = null
+  kbAdvanced.value = []
   Object.assign(form, { id: '', shard: 'faq', title: '', content: '', tags: '', source: '', updated: '', ...seed })
   dialogVisible.value = true
 }
 
 function openEdit(row) {
+  editingIdentity.value = Object.freeze({
+    id: row.id, shard: row.shard, tagsText: (row.tags || []).join('、'), source: row.source || ''
+  })
+  kbAdvanced.value = []
   Object.assign(form, {
     id: row.id, shard: row.shard, title: row.title, content: row.content || '',
     tags: (row.tags || []).join('、'), source: row.source || '', updated: row.updated || ''
@@ -160,18 +169,25 @@ function handlePreviewEdit() {
 }
 
 async function save() {
+  if (saving.value) return
   if (!form.title.trim() || !form.content.trim()) return ElMessage.warning('标题和正文不能为空')
   saving.value = true
+  const identity = editingIdentity.value
   try {
-    const { data } = await request.post(`${OPS}/kb/entries`, {
-      id: form.id || null,
-      shard: form.shard,
+    const payload = {
+      id: identity ? identity.id : form.id.trim() || null,
+      shard: identity ? identity.shard : form.shard,
       title: form.title,
-      content: form.content,
-      tags: form.tags ? String(form.tags).split(/[、,，\s]+/).filter(Boolean) : [],
-      source: form.source,
-      updated: form.updated
-    })
+      content: form.content
+    }
+    // Preserve untouched metadata verbatim, including tags with a space.
+    if (!identity || form.tags !== identity.tagsText) {
+      payload.tags = form.tags ? String(form.tags).split(/[、,，\s]+/).filter(Boolean) : []
+    }
+    if (!identity || form.source !== identity.source) payload.source = form.source
+    const { data } = identity
+      ? await request.put(`${OPS}/kb/entries/${encodeURIComponent(identity.id)}`, payload)
+      : await request.post(`${OPS}/kb/entries`, payload)
     if (data.success) {
       ElMessage.success(data.message || '已保存，索引已增量更新')
       dialogVisible.value = false
@@ -334,11 +350,11 @@ onMounted(refreshAll)
       </template>
     </el-dialog>
 
-    <el-dialog v-model="dialogVisible" :title="form.id ? '编辑知识' : '新增知识'" width="520px">
+    <el-dialog v-model="dialogVisible" :title="editingIdentity ? '编辑知识' : '新增知识'" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" width="520px">
       <!--
         字段收敛：原来 6 个字段一次性全摊开，是 UX 指南里典型的 "overwhelm upfront"。
-        实际只有 标题 / 正文 / 分片 是必填的（后端 KnowledgeUpsert 只强校验 title 非空，
-        但没有正文的条目对 RAG 毫无用处，等于白录一条污染召回）：
+        标题 / 正文 / 分片 必填；新增时可填 ID，编辑只修改内容及可变元数据。
+        没有正文的条目对 RAG 毫无用处，等于白录一条污染召回：
           - ID      留空自动生成，只有迁移旧条目时才需要手动指定 → 收进高级项
           - 标签    正文里本来就有这些词，对 BM25 命中增益有限 → 收进高级项
           - 溯源名  后端会兜底成「{分片} 分片」 → 收进高级项
@@ -347,11 +363,13 @@ onMounted(refreshAll)
       <div class="kb-form">
         <el-input v-model="form.title" placeholder="标题：用户会怎么问，就怎么写" maxlength="60" />
 
-        <el-select v-model="form.shard" placeholder="选择分片" class="kb-shard">
+        <el-select v-model="form.shard" placeholder="选择分片" class="kb-shard" :disabled="!!editingIdentity">
           <el-option v-for="s in shardOptions" :key="s.shard"
                      :label="s.count === undefined ? s.name : `${s.name}（${s.count}）`"
                      :value="s.shard" />
         </el-select>
+
+        <el-alert v-if="editingIdentity" title="条目 ID 和分片不可更改；保存只更新当前知识。" type="info" :closable="false" show-icon />
 
         <el-input v-model="form.content" type="textarea" :rows="7"
                   placeholder="正文：只写确定的平台规则，一步一行。&#10;写不确定的宁可不写 —— 编错的内容会污染检索，比没有更糟。" />
@@ -360,7 +378,7 @@ onMounted(refreshAll)
           <el-collapse-item title="高级选项" name="adv">
             <el-form label-width="66px" size="small">
               <el-form-item label="ID">
-                <el-input v-model="form.id" placeholder="留空自动生成" />
+                <el-input v-model="form.id" :readonly="!!editingIdentity" :placeholder="editingIdentity ? '编辑时不可更改' : '留空自动生成'" maxlength="80" />
               </el-form-item>
               <el-form-item label="标签">
                 <el-input v-model="form.tags" placeholder="顿号分隔，例如：退款、订单" />
@@ -373,7 +391,7 @@ onMounted(refreshAll)
         </el-collapse>
       </div>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button :disabled="saving" @click="dialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" :disabled="!form.title.trim()" @click="save">
           保存
         </el-button>

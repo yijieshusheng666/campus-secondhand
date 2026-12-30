@@ -15,7 +15,7 @@ import logging
 import os
 from datetime import datetime
 
-from fastapi import APIRouter, Header, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Path
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Literal, Annotated
@@ -25,6 +25,7 @@ from app.jsonl import append, latest
 
 from app.config import settings
 from app.deps import knowledge
+from app.knowledge import KnowledgeAlreadyExists, KnowledgeNotFound
 from app.embedding import embedder
 from app.observability import METRICS_DIR, misses, summary, top_questions
 
@@ -74,6 +75,11 @@ class KnowledgeUpsert(BaseModel):
     updated: str = Field(default="", max_length=40)
 
 
+class KnowledgeUpdate(KnowledgeUpsert):
+    # Shard is immutable and must be provided explicitly for an update.
+    shard: Literal["rules", "guides", "faq", "campus", "reference"]
+
+
 @router.get("/kb/shards")
 def kb_shards():
     return {"success": True, "data": knowledge.shards_info(), "total": knowledge.count()}
@@ -85,31 +91,54 @@ def kb_entries(shard: Literal["rules", "guides", "faq", "campus", "reference"] |
     return {"success": True, "total": len(items), "data": items[offset:offset+limit]}
 
 
-@router.post("/kb/entries")
-def kb_save(body: KnowledgeUpsert, x_operator: str = Depends(require_operator)):
-    doc_id = (body.id or "").strip()
-    if not doc_id:
-        doc_id = uuid4().hex
-    if not body.title.strip():
-        raise HTTPException(status_code=400, detail="标题不能为空")
+def _entry_fields(body: KnowledgeUpsert, *, creating: bool):
+    if not body.title.strip() or not body.content.strip():
+        raise HTTPException(400, detail="标题和正文不能为空")
+    entry = {"shard": body.shard, "title": body.title.strip(), "content": body.content}
+    # An omitted optional field on an update must not erase existing metadata.
+    if creating or "tags" in body.model_fields_set:
+        entry["tags"] = [t.strip() for t in body.tags if t.strip()]
+    if creating or "source" in body.model_fields_set:
+        entry["source"] = body.source.strip() or f"{body.shard} 分片"
+    if creating or "updated" in body.model_fields_set:
+        entry["updated"] = body.updated.strip() or datetime.now().strftime("%Y-%m-%d")
+    return entry
 
-    entry = {
-        "id": doc_id,
-        "shard": body.shard,
-        "title": body.title.strip(),
-        "content": body.content,
-        "tags": [t.strip() for t in body.tags if t.strip()],
-        "source": body.source.strip() or f"{body.shard} 分片",
-        "updated": body.updated.strip() or datetime.now().strftime("%Y-%m-%d"),
-    }
-    _audit("upsert_requested", x_operator, id=doc_id)
+
+@router.post("/kb/entries")
+def kb_create(body: KnowledgeUpsert, x_operator: str = Depends(require_operator)):
+    """Create only. An explicit identifier collision is a conflict, never an edit."""
+    doc_id = body.id or uuid4().hex
+    entry = _entry_fields(body, creating=True)
+    _audit("create_requested", x_operator, id=doc_id)
     try:
-        created = knowledge.upsert(doc_id, entry)
+        knowledge.create(doc_id, entry)
+    except KnowledgeAlreadyExists as exc:
+        raise HTTPException(409, detail="知识 ID 已存在，请使用编辑功能") from exc
     except ValueError as exc:
         raise HTTPException(400, detail="Invalid knowledge entry") from exc
-    _audit("create" if created else "update", x_operator, id=doc_id, title=entry["title"])
-    return {"success": True, "created": created, "id": doc_id,
-            "message": "知识已保存，索引已增量更新"}
+    _audit("create", x_operator, id=doc_id, title=entry["title"])
+    return {"success": True, "created": True, "id": doc_id,
+            "message": "知识已新增，索引已增量更新"}
+
+
+@router.put("/kb/entries/{doc_id}")
+def kb_update(doc_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,80}$")],
+              body: KnowledgeUpdate, x_operator: str = Depends(require_operator)):
+    """Update only the resource selected by the path; do not rename, move or create."""
+    if "id" in body.model_fields_set and body.id != doc_id:
+        raise HTTPException(400, detail="不能修改知识 ID")
+    entry = _entry_fields(body, creating=False)
+    _audit("update_requested", x_operator, id=doc_id)
+    try:
+        knowledge.update(doc_id, entry)
+    except KnowledgeNotFound as exc:
+        raise HTTPException(404, detail="知识条目不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail="Invalid knowledge entry or shard") from exc
+    _audit("update", x_operator, id=doc_id, title=entry["title"])
+    return {"success": True, "created": False, "id": doc_id,
+            "message": "知识已更新，索引已增量更新"}
 
 
 @router.delete("/kb/entries/{doc_id}")
