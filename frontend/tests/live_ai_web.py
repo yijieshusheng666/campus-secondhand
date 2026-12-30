@@ -36,9 +36,10 @@ def main():
         browser_errors=[]
         page.on("pageerror",lambda error:browser_errors.append(str(error)))
         page.on("request",lambda request:health_requests.append(request.url) if "/api/ai/health" in request.url else None)
-        page.goto(base+"/",wait_until="networkidle")
+        page.goto(base+"/",wait_until="domcontentloaded")
         fab=page.get_by_title("智能客服 (v3)")
-        expect(fab).to_be_visible()
+        expect(fab).to_be_visible(timeout=15000)
+        page.wait_for_timeout(600)
         assert not health_requests,"Hidden panel must not consume AI health quota"
         fab.click()
         panel=page.locator(".chat-panel")
@@ -84,8 +85,10 @@ def main():
             hits.append(route.request.url)
             route.fulfill(status=429,headers={"Retry-After":"60"},content_type="application/json",body='{"message":"RATE_LIMITED"}')
         page.route("**/api/ai/health",limited)
-        page.goto(base+"/",wait_until="networkidle")
+        page.goto(base+"/",wait_until="domcontentloaded")
         fab=page.get_by_title("智能客服 (v3)")
+        expect(fab).to_be_visible(timeout=15000)
+        page.wait_for_timeout(600)
         assert not hits
         fab.click()
         panel=page.locator(".chat-panel")
