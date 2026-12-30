@@ -16,7 +16,9 @@ from playwright.sync_api import expect, sync_playwright
 
 BASE = os.environ["CAMPUS_BASE"].rstrip("/")
 assert os.environ.get("CAMPUS_TEST_ISOLATED") == "1"
-assert urlparse(BASE).hostname in ("127.0.0.1", "localhost")
+parsed = urlparse(BASE)
+assert (parsed.scheme in ("http", "https") and parsed.hostname in ("127.0.0.1", "localhost")
+        and parsed.port and not any((parsed.path, parsed.query, parsed.fragment, parsed.username, parsed.password)))
 HDR = {"X-CSRF-Guard": "1", "Origin": BASE}
 DOC = "QAR4947139"
 TITLE = "R4K947139 校园合成知识查验"
@@ -83,7 +85,7 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
             headless=True, executable_path=args.chrome,
-            channel=None if args.chrome else os.environ.get("PLAYWRIGHT_BROWSER_CHANNEL", "chrome"),
+            channel=None if args.chrome else (os.environ.get("PLAYWRIGHT_BROWSER_CHANNEL", "chrome") or None),
         )
         guest = browser.new_context(viewport={"width": 1280, "height": 850})
         admin = browser.new_context()
