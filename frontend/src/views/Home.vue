@@ -419,15 +419,16 @@ async function openFromQuery() {
       </div>
     </div>
 
-    <h4 class="block-title">选择收货地址</h4>
-    <div v-if="addresses.length === 0" class="addr-empty">暂无地址，请填写新地址</div>
+    <h4 class="block-title">选择临时收货地址</h4>
+    <p class="addr-empty">仅显示本标签页暂存的地址；刷新或退出后清空。提交订单时才提交所选收货信息。</p>
+    <div v-if="addresses.length === 0" class="addr-empty">暂无临时地址，请填写本次订单地址</div>
     <div v-for="(addr, idx) in addresses" :key="idx" class="addr-item" :class="{ selected: selectedAddress === idx }"
       @click="chooseAddress(idx)">
       <div class="addr-name">{{ addr.receiver }} {{ addr.phone }}</div>
       <div class="addr-detail">{{ addr.address }}</div>
     </div>
 
-    <h4 class="block-title">或输入新地址</h4>
+    <h4 class="block-title">或填写本次订单地址</h4>
     <el-input v-model="buyForm.receiver" placeholder="收货人" style="margin-bottom: 10px" />
     <el-input v-model="buyForm.phone" placeholder="联系电话" style="margin-bottom: 10px" />
     <el-input v-model="buyForm.address" type="textarea" placeholder="详细地址" />

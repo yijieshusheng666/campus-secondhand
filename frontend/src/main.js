@@ -9,14 +9,17 @@ import {
   ElMessage,
   ElMessageBox,
   ElNotification,
+  provideGlobalConfig,
 } from 'element-plus'
+import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/theme-chalk/el-message.css'
 import 'element-plus/theme-chalk/el-message-box.css'
 import 'element-plus/theme-chalk/el-notification.css'
 
 const app = createApp(App)
-app.config.globalProperties.$message = ElMessage
-app.config.globalProperties.$messageBox = ElMessageBox
+// 同时为按需组件与独立渲染的命令式弹窗提供中文上下文，不安装整套组件库。
+provideGlobalConfig({ locale: zhCn }, app, true)
+app.use(ElMessage).use(ElMessageBox).use(ElNotification)
 app.config.globalProperties.$notify = ElNotification
 // 浏览器全局也挂一份，避免任何外部 .js 漏掉 import
 window.ElMessage = ElMessage

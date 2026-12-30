@@ -1,6 +1,6 @@
 <script setup>
 import { getPages } from '../utils/pages.js'
-import { reactive, ref, computed, watch, onMounted } from 'vue'
+import { reactive, ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
@@ -13,7 +13,7 @@ import { GOODS_STATUS_TAG } from '../constants/goods'
 import { categories as categoryList, loadCategories } from '../categories'
 import { AVATARS, avatarUrl } from '../avatars'
 import { formatTime } from '../utils/format'
-import { currentUser as user, patchUser, logoutSession, reloadUser } from '../session'
+import { currentUser as user, patchUser, logoutSession, reloadUser, sessionGeneration } from '../session'
 import { verificationState, verificationLabel, canWithdrawVerification } from '../utils/verificationPolicy'
 
 const router = useRouter()
@@ -57,7 +57,17 @@ const verifying = ref(false)
 const withdrawing = ref(false)
 const verifyReady = computed(() => verificationStatus.value !== 'UNKNOWN')
 const canWithdraw = computed(() => canWithdrawVerification(verificationStatus.value))
+const canSubmitVerification = computed(() => ['NONE', 'REJECTED'].includes(verificationStatus.value))
+const verifyActionLabel = computed(() => ({
+  UNKNOWN: '刷新核验状态', NONE: '实名认证', PENDING: '查看实名认证',
+  APPROVED: '查看实名认证', REJECTED: '重新申请认证'
+})[verificationStatus.value])
+const confirmingWithdrawal = ref(false)
 let verifySequence = 0
+let activeView = true
+function sameSession(generation, id) {
+  return activeView && sessionGeneration() === generation && user.value?.id === id
+}
 
 function applyVerification(data) {
   const state = verificationState(data)
@@ -68,12 +78,14 @@ function applyVerification(data) {
 
 async function loadVerifyStatus({ silent = true } = {}) {
   if (!user.value) return
+  const id = user.value.id
+  const generation = sessionGeneration()
   const run = ++verifySequence
   try {
-    const { data } = await api.get('/users/' + user.value.id, { silent })
-    if (run === verifySequence) applyVerification(data)
+    const { data } = await api.get('/users/' + id, { silent, headers: { 'Cache-Control': 'no-store' } })
+    if (run === verifySequence && sameSession(generation, id)) applyVerification(data)
   } catch {
-    if (run === verifySequence) {
+    if (run === verifySequence && sameSession(generation, id)) {
       verified.value = false
       verificationStatus.value = 'UNKNOWN'
       realNameMasked.value = ''
@@ -90,17 +102,25 @@ watch(() => user.value?.verificationStatus, (next, old) => {
 })
 
 async function withdrawVerification() {
-  if (!user.value || !canWithdraw.value || withdrawing.value || verifying.value) return
+  if (!user.value || !canWithdraw.value || withdrawing.value || verifying.value || confirmingWithdrawal.value) return
+  const id = user.value.id
+  const generation = sessionGeneration()
+  confirmingWithdrawal.value = true
   try {
     await ElMessageBox.confirm(
       '撤回后取消当前身份认证标识，清除当前实名姓名和核验证据编号；历史审核结果与历史证据按运营留存政策保存并到期清理。登录学号、账号与交易记录不删除。确定撤回吗？',
       '撤回身份核验', { type: 'warning', confirmButtonText: '确认撤回', cancelButtonText: '保留认证' }
     )
   } catch { return }
+  finally { confirmingWithdrawal.value = false }
+  // Confirmations may outlive a cross-tab login/logout or route change. Never
+  // send a self-withdrawal with the newly authenticated account's cookie.
+  if (!sameSession(generation, id) || !canWithdraw.value) return
   withdrawing.value = true
   ++verifySequence
   try {
     const { data } = await api.post('/user/verification/withdraw')
+    if (!sameSession(generation, id)) return
     if (data.success && data.verified === false && data.verificationStatus === 'NONE') {
       applyVerification(data)
       verifyVisible.value = false
@@ -112,7 +132,7 @@ async function withdrawVerification() {
     }
   } catch {
     // The API reported an error; a refresh prevents a stale approved badge.
-    await loadVerifyStatus()
+    if (sameSession(generation, id)) await loadVerifyStatus()
   } finally { withdrawing.value = false }
 }
 
@@ -149,19 +169,16 @@ function onSaleReviewed() {
 }
 
 function openVerifyDialog() {
-  if (withdrawing.value || verifying.value) return
+  if (withdrawing.value || verifying.value || confirmingWithdrawal.value) return
   if (!verifyReady.value) return loadVerifyStatus({ silent: false })
-  if (verified.value) {
-    ElMessage.info('当前校园身份已由管理员依据校方记录人工核验。')
-    return
-  }
-  if (verificationStatus.value === 'PENDING') return withdrawVerification()
   verifyForm.value.realName = ''
   verifyVisible.value = true
 }
 
 async function submitVerify() {
-  if (verifying.value || withdrawing.value || !user.value) return
+  if (verifying.value || withdrawing.value || confirmingWithdrawal.value || !user.value || !canSubmitVerification.value) return
+  const id = user.value.id
+  const generation = sessionGeneration()
   const realName = verifyForm.value.realName.trim()
   if (!realName) {
     ElMessage.warning('请填写真实姓名')
@@ -171,6 +188,7 @@ async function submitVerify() {
   ++verifySequence
   try {
     const { data } = await api.post('/user/verify', { realName })
+    if (!sameSession(generation, id)) return
     if (data.success && data.verificationStatus === 'PENDING' && data.verified === false) {
       applyVerification(data)
       verifyVisible.value = false
@@ -437,11 +455,18 @@ async function handleSaleAction(order, action) {
   }
 }
 
-// 收货地址管理（本地存储）
-function openAddrDialog() {
-  if (!user.value) return toLogin()
+// 临时地址仅保留在当前标签页的运行内存，不写浏览器存储或服务器。
+function resetAddressDraft() {
   selectedAddrId.value = null
   addrForm.value = { receiver: '', phone: '', address: '' }
+}
+watch(addrDialog, visible => {
+  if (!visible) resetAddressDraft()
+}, { flush: 'sync' })
+
+function openAddrDialog() {
+  if (!user.value) return toLogin()
+  resetAddressDraft()
   addrDialog.value = true
 }
 
@@ -454,30 +479,32 @@ function selectAddr(idx) {
 function saveAddress() {
   const { receiver, phone, address } = addrForm.value
   if (!receiver.trim() || !/^[+0-9() -]{6,30}$/.test(phone.trim()) || !address.trim() || receiver.length > 100 || address.length > 255) {
-    ElMessage.warning('请填写完整')
+    ElMessage.warning('请检查收货人、联系电话格式和详细地址长度')
     return
   }
-  if (selectedAddrId.value !== null) {
-    addresses.value[selectedAddrId.value] = { receiver: receiver.trim(), phone: phone.trim(), address: address.trim() }
+  const entry = { receiver: receiver.trim(), phone: phone.trim(), address: address.trim() }
+  if (selectedAddrId.value !== null && addresses.value[selectedAddrId.value]) {
+    addresses.value[selectedAddrId.value] = entry
   } else {
-    if (addresses.value.length >= 10) { ElMessage.warning('当前会话最多保存10条地址'); return }
-    addresses.value.push({ receiver: receiver.trim(), phone: phone.trim(), address: address.trim() })
+    if (addresses.value.length >= 10) { ElMessage.warning('当前标签页最多暂存10条地址'); return }
+    addresses.value.push(entry)
+    selectedAddrId.value = addresses.value.length - 1
   }
-  ElMessage.success('保存成功')
+  ElMessage.success('已暂存到当前标签页，刷新或退出后清空')
 }
 
 async function deleteAddr(idx) {
+  const id = user.value?.id
+  const generation = sessionGeneration()
+  const entry = addresses.value[idx]
   try {
-    await ElMessageBox.confirm('确定要删除该地址吗？', '删除地址', { type: 'warning' })
-  } catch {
-    return
-  }
+    await ElMessageBox.confirm('确定删除本标签页的临时地址吗？已提交的订单地址不受影响。', '删除临时地址', { type: 'warning' })
+  } catch { return }
+  if (!sameSession(generation, id) || !entry || addresses.value[idx] !== entry) return
   addresses.value.splice(idx, 1)
-  if (selectedAddrId.value === idx) {
-    selectedAddrId.value = null
-    addrForm.value = { receiver: '', phone: '', address: '' }
-  }
-  ElMessage.success('地址已删除')
+  if (selectedAddrId.value === idx) resetAddressDraft()
+  else if (selectedAddrId.value !== null && selectedAddrId.value > idx) selectedAddrId.value--
+  ElMessage.success('临时地址已删除')
 }
 
 // 首屏骨架屏的开关。个人中心一进来就并发打 4 个接口（我的商品 / 售出记录 /
@@ -494,6 +521,12 @@ onMounted(() => {
     loadVerifyStatus(),
     loadReviews()
   ]).finally(() => { ready.value = true })
+})
+onBeforeUnmount(() => {
+  activeView = false
+  ++verifySequence
+  verifyForm.value.realName = ''
+  resetAddressDraft()
 })
 </script>
 
@@ -525,15 +558,18 @@ onMounted(() => {
             <el-tag v-else size="small" type="warning" class="verify-tag">{{ verifyStatusLabel }}</el-tag>
           </h3>
           <p class="stuid">学号：{{ user.stuid }}</p>
-          <p v-if="verified" class="stuid">实名：{{ realNameMasked }}（已通过学号认证）</p>
+          <p v-if="verified" class="stuid">实名：{{ realNameMasked || '已脱敏' }}（已由管理员人工核验）</p>
         </div>
         <div class="menu-row">
-          <el-button type="primary" plain @click="openVerifyDialog">
-            {{ verified ? '查看实名认证' : verificationStatus === 'PENDING' ? '撤回身份核验' : '实名认证' }}
+          <el-button type="primary" plain :disabled="withdrawing || verifying || confirmingWithdrawal" @click="openVerifyDialog">
+            {{ verifyActionLabel }}
+          </el-button>
+          <el-button v-if="canWithdraw" type="danger" plain :loading="withdrawing" :disabled="verifying || confirmingWithdrawal" @click="withdrawVerification">
+            撤回身份核验
           </el-button>
           <el-button @click="openNameDialog">修改昵称</el-button>
           <el-button @click="openAvatarDialog">更换头像</el-button>
-          <el-button @click="openAddrDialog">收货地址管理</el-button>
+          <el-button @click="openAddrDialog">临时收货地址</el-button>
           <el-button type="danger" plain @click="onLogout">退出登录</el-button>
         </div>
       </el-card>
@@ -679,7 +715,9 @@ onMounted(() => {
   </el-dialog>
 
   <!-- 地址弹窗 -->
-  <el-dialog v-model="addrDialog" title="收货地址管理" width="440px">
+  <el-dialog v-model="addrDialog" title="临时收货地址" width="440px" destroy-on-close>
+    <el-alert class="addr-notice" type="info" :closable="false" title="仅在当前标签页暂存"
+      description="仅供本标签页内下单选择。刷新、关闭标签页、退出或重新登录后清空；不会保存为账号地址，也不会跨设备同步。提交订单时才会将所选地址作为订单履约资料提交。" />
     <div class="addr-list">
       <div v-for="(addr, idx) in addresses" :key="idx" class="addr-item" :class="{ active: selectedAddrId === idx }"
         @click="selectAddr(idx)">
@@ -689,34 +727,50 @@ onMounted(() => {
         </div>
         <el-button size="small" type="danger" link @click.stop="deleteAddr(idx)">删除</el-button>
       </div>
-      <div v-if="addresses.length === 0" class="addr-empty">暂无地址，请在下方添加</div>
+      <div v-if="addresses.length === 0" class="addr-empty">暂无临时地址，请在下方添加</div>
     </div>
+    <el-button v-if="selectedAddrId !== null" text type="primary" @click="resetAddressDraft">新增另一条临时地址</el-button>
     <el-input v-model="addrForm.receiver" placeholder="收货人" style="margin-bottom: 10px" />
     <el-input v-model="addrForm.phone" placeholder="联系电话" style="margin-bottom: 10px" />
     <el-input v-model="addrForm.address" type="textarea" placeholder="详细地址" />
     <template #footer>
       <el-button @click="addrDialog = false">关闭</el-button>
-      <el-button type="primary" @click="saveAddress">保存地址</el-button>
+      <el-button type="primary" @click="saveAddress">暂存地址</el-button>
     </template>
   </el-dialog>
 
   <!-- B1 学号实名认证 -->
-  <el-dialog v-model="verifyVisible" title="学号实名认证" width="420px">
+  <el-dialog v-model="verifyVisible" title="校园身份核验" width="420px" destroy-on-close>
     <div class="verify-body">
-      <p class="verify-tip">实名后商品会显示「已实名」标识，交易更放心。</p>
+      <div class="verify-row">
+        <span class="verify-label">核验状态</span>
+        <span class="verify-value">{{ verifyStatusLabel }}</span>
+      </div>
       <div class="verify-row">
         <span class="verify-label">学号</span>
         <span class="verify-value">{{ user.stuid }}</span>
       </div>
-      <div class="verify-row">
-        <span class="verify-label">真实姓名</span>
-        <el-input v-model="verifyForm.realName" placeholder="请输入 2-10 位中文真实姓名" />
+      <div v-if="verified" class="verify-row">
+        <span class="verify-label">脱敏姓名</span>
+        <span class="verify-value">{{ realNameMasked || '已脱敏' }}</span>
       </div>
-      <p class="verify-note">说明：提交后需等待管理员人工核验，审核通过后才会显示实名标识。</p>
+      <template v-if="canSubmitVerification">
+        <p v-if="verificationStatus === 'REJECTED'" class="verify-tip">上次核验未通过，可重新申请或撤回当前资料。</p>
+        <div class="verify-row">
+          <span class="verify-label">真实姓名</span>
+          <el-input v-model="verifyForm.realName" placeholder="请输入 2-10 位中文真实姓名" autocomplete="off" />
+        </div>
+        <p class="verify-note">提交后需等待管理员依据校方记录人工核验，通过后才显示实名标识。</p>
+      </template>
+      <p v-else-if="verified" class="verify-tip">当前校园身份已由管理员依据校方记录人工核验。</p>
+      <p v-else-if="verificationStatus === 'PENDING'" class="verify-tip">申请已提交，等待管理员人工核验，尚未实名认证。</p>
+      <p v-else class="verify-tip">核验状态暂不可用，请关闭后刷新状态。</p>
+      <p v-if="canWithdraw" class="verify-note">可随时撤回当前身份核验，撤回会清除当前核验资料并取消实名标识；不删除账号或交易记录，历史审核记录按运营留存政策保存。</p>
     </div>
     <template #footer>
-      <el-button @click="verifyVisible = false">取消</el-button>
-      <el-button type="primary" :loading="verifying" @click="submitVerify">提交认证</el-button>
+      <el-button @click="verifyVisible = false">关闭</el-button>
+      <el-button v-if="canWithdraw" type="danger" plain :loading="withdrawing" :disabled="verifying || confirmingWithdrawal" @click="withdrawVerification">撤回当前身份核验</el-button>
+      <el-button v-if="canSubmitVerification" type="primary" :loading="verifying" :disabled="withdrawing || confirmingWithdrawal" @click="submitVerify">提交认证</el-button>
     </template>
   </el-dialog>
 
@@ -767,7 +821,7 @@ onMounted(() => {
 .verify-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .verify-label { width: 64px; color: #888; flex-shrink: 0; }
 .verify-value { color: var(--ink-color); font-weight: 600; }
-.verify-note { color: #bbb; font-size: 12px; line-height: 1.6; margin: 4px 0 0; }
+.verify-note { color: #666; font-size: 12px; line-height: 1.6; margin: 4px 0 0; }
 
 /* B3 信用分 */
 .credit-row { display: flex; align-items: center; gap: 20px; padding: 6px 0 14px; }
@@ -826,7 +880,8 @@ onMounted(() => {
 .user-info { text-align: center; cursor: default; }
 .user-avatar { background: #ffd21e; color: #23201a; font-size: 28px; font-weight: 600; margin-bottom: 8px; }
 .stuid { color: #999; font-size: 13px; margin-top: 4px; }
-.menu-row { display: flex; justify-content: center; margin-top: 16px; }
+.menu-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
+.menu-row .el-button { margin-left: 0; }
 .section-card { margin-bottom: 16px; }
 .section-header {
   display: flex;
@@ -855,6 +910,7 @@ onMounted(() => {
 .sale-price { color: var(--price-color); font-weight: bold; margin-bottom: 4px; }
 .sale-time { font-size: 12px; color: #999; }
 .sale-actions { margin-top: 8px; text-align: right; }
+.addr-notice { margin-bottom: 12px; }
 .addr-list { margin-bottom: 14px; max-height: 240px; overflow-y: auto; }
 .addr-item {
   display: flex;

@@ -228,21 +228,21 @@ def main():
             assert "不应保留的片段" not in panel.inner_text()
             # Identity withdrawal is explicit, cancellable and only changes the current verification.
             page.goto(base + "/user")
-            expect(page.get_by_text("待人工核验", exact=True)).to_be_visible()
+            expect(page.locator(".user-card .verify-tag").get_by_text("待人工核验", exact=True)).to_be_visible()
             withdrawal = page.get_by_role("button", name="撤回身份核验", exact=True)
             withdrawal.click()
             page.get_by_role("button", name="保留认证", exact=True).click()
             assert IDENTITY_EVENTS["withdraw"] == 0
             withdrawal.click()
             page.get_by_role("button", name="确认撤回", exact=True).click()
-            expect(page.get_by_text("未实名", exact=True)).to_be_visible()
+            expect(page.locator(".user-card .verify-tag").get_by_text("未实名", exact=True)).to_be_visible()
             expect(withdrawal).to_have_count(0)
             assert IDENTITY_EVENTS["withdraw"] == 1 and not IDENTITY["name"]
             assert page.url == base + "/user"
             page.get_by_role("button", name="实名认证", exact=True).click()
             page.get_by_placeholder("请输入 2-10 位中文真实姓名").fill(TEST_REAL_NAME)
             page.get_by_role("button", name="提交认证", exact=True).click()
-            expect(page.get_by_text("待人工核验", exact=True)).to_be_visible()
+            expect(page.locator(".user-card .verify-tag").get_by_text("待人工核验", exact=True)).to_be_visible()
             assert IDENTITY_EVENTS["submit"] == 1 and IDENTITY["name"] == TEST_REAL_NAME
             assert TEST_REAL_NAME not in page.locator("body").text_content()
             page.set_viewport_size({"width": 390, "height": 844})
@@ -309,6 +309,135 @@ def main():
             assert IDENTITY_EVENTS["approval"] == 1
             assert TEST_REAL_NAME not in page.locator("body").text_content()
             assert TEST_STUID not in page.locator("body").text_content()
+
+            # Completed decisions are independently accessible; current pending
+            # claimant data and decision controls must remain unavailable.
+            page.get_by_role("button", name="详情", exact=True).click()
+            expect(dialog.get_by_role("button", name="读取待核验资料")).to_have_count(0)
+            expect(decision).to_have_count(0)
+            expect(dialog.get_by_role("button", name="驳回", exact=True)).to_have_count(0)
+            assert IDENTITY_EVENTS["history"] == 1
+            dialog.get_by_role("button", name="查看核验历史", exact=True).click()
+            expect(dialog.get_by_text("审核记录编号：SCHOOL-2026-001")).to_be_visible()
+            assert IDENTITY_EVENTS["history"] == 2 and IDENTITY_EVENTS["detail"] == 2
+            dialog.get_by_role("button", name="隐藏核验历史", exact=True).click()
+            expect(dialog.get_by_text("审核记录编号：SCHOOL-2026-001")).to_have_count(0)
+            dialog.get_by_role("button", name="关闭", exact=True).click()
+
+            # Approved identity withdrawal through the real browser UI. Cancellation
+            # leaves approval intact; confirmation withdraws current identity only.
+            participant = browser.new_context(viewport={"width": 1280, "height": 850})
+            person = participant.new_page()
+            person.on("pageerror", lambda e: errors.append(str(e)))
+            person.goto(base + "/login?redirect=/user")
+            login(person, "student")
+            expect(person).to_have_url(base + "/user")
+            expect(person.locator(".user-card .verify-tag").get_by_text("✅ 已实名", exact=True)).to_be_visible()
+            expect(person.get_by_role("button", name="撤回身份核验", exact=True)).to_be_visible()
+            person.get_by_role("button", name="查看实名认证", exact=True).click()
+            person_dialog = person.locator(".el-dialog:visible")
+            expect(person_dialog.get_by_text("人工核验通过", exact=True)).to_be_visible()
+            expect(person_dialog.get_by_text("测**", exact=True)).to_be_visible()
+            expect(person_dialog.get_by_placeholder("请输入 2-10 位中文真实姓名")).to_have_count(0)
+            person_dialog.get_by_role("button", name="撤回当前身份核验", exact=True).click()
+            person.get_by_role("button", name="保留认证", exact=True).click()
+            assert IDENTITY_EVENTS["withdraw"] == 1
+            expect(person.locator(".user-card .verify-tag").get_by_text("✅ 已实名", exact=True)).to_be_visible()
+            person_dialog.get_by_role("button", name="撤回当前身份核验", exact=True).click()
+            person.get_by_role("button", name="确认撤回", exact=True).click()
+            expect(person.locator(".user-card .verify-tag").get_by_text("未实名", exact=True)).to_be_visible()
+            expect(person.get_by_role("button", name="撤回身份核验", exact=True)).to_have_count(0)
+            expect(person.locator(".el-dialog:visible")).to_have_count(0)
+            assert IDENTITY_EVENTS["withdraw"] == 2 and not IDENTITY["name"]
+            assert person.url == base + "/user"
+            person.reload()
+            expect(person.locator(".user-card .verify-tag").get_by_text("未实名", exact=True)).to_be_visible()
+            unauthorized = participant.request.get(base + "/api/admin/users/1/verification-history")
+            assert unauthorized.status == 403 and IDENTITY_EVENTS["history"] == 2
+
+            # The address book is intentionally in-memory, no secret browser
+            # persistence or API activity. Chinese default confirmation labels.
+            person.get_by_role("button", name="临时收货地址", exact=True).click()
+            expect(person_dialog.get_by_text("仅在当前标签页暂存", exact=True)).to_be_visible()
+            expect(person_dialog.get_by_text("不会保存为账号地址", exact=False)).to_be_visible()
+            person_dialog.get_by_placeholder("收货人").fill("浏览器测试员")
+            person_dialog.get_by_placeholder("联系电话").fill("012-3456")
+            person_dialog.get_by_placeholder("详细地址").fill("隔离演示地址A")
+            person_dialog.get_by_role("button", name="暂存地址", exact=True).click()
+            expect(person_dialog.get_by_text("隔离演示地址A", exact=True)).to_be_visible()
+            expect(person.get_by_text("已暂存到当前标签页，刷新或退出后清空")).to_be_visible()
+            assert person.evaluate("""() => !JSON.stringify(localStorage).includes('隔离演示地址A')
+                && !JSON.stringify(sessionStorage).includes('隔离演示地址A')""")
+            person_dialog.get_by_role("button", name="删除", exact=True).click()
+            msgbox = person.locator(".el-message-box:visible")
+            expect(msgbox.get_by_role("button", name="确定", exact=True)).to_be_visible()
+            expect(msgbox.get_by_role("button", name="取消", exact=True)).to_be_visible()
+            expect(msgbox.get_by_role("button", name="OK", exact=True)).to_have_count(0)
+            msgbox.get_by_role("button", name="取消", exact=True).click()
+            expect(person_dialog.get_by_text("隔离演示地址A", exact=True)).to_be_visible()
+            person_dialog.get_by_role("button", name="关闭", exact=True).click()
+            person.get_by_role("button", name="临时收货地址", exact=True).click()
+            expect(person_dialog.get_by_text("隔离演示地址A", exact=True)).to_be_visible()
+            expect(person_dialog.get_by_placeholder("收货人")).to_have_value("")
+            person_dialog.get_by_role("button", name="删除", exact=True).click()
+            msgbox.get_by_role("button", name="确定", exact=True).click()
+            expect(person_dialog.get_by_text("暂无临时地址，请在下方添加")).to_be_visible()
+            person_dialog.get_by_placeholder("收货人").fill("浏览器测试员")
+            person_dialog.get_by_placeholder("联系电话").fill("012-3456")
+            person_dialog.get_by_placeholder("详细地址").fill("隔离演示地址B")
+            person_dialog.get_by_role("button", name="暂存地址", exact=True).click()
+            expect(person_dialog.get_by_text("隔离演示地址B", exact=True)).to_be_visible()
+            person.reload()
+            expect(person.locator(".user-card .verify-tag").get_by_text("未实名", exact=True)).to_be_visible()
+            person.get_by_role("button", name="临时收货地址", exact=True).click()
+            expect(person_dialog.get_by_text("暂无临时地址，请在下方添加")).to_be_visible()
+            expect(person_dialog.get_by_text("隔离演示地址B", exact=True)).to_have_count(0)
+            person_dialog.get_by_role("button", name="关闭", exact=True).click()
+
+            # History is still explicitly readable after withdrawal (NONE).
+            page.reload()
+            expect(page.get_by_text("未实名", exact=True)).to_be_visible()
+            page.get_by_role("button", name="详情", exact=True).click()
+            expect(dialog.get_by_role("button", name="读取待核验资料")).to_have_count(0)
+            dialog.get_by_role("button", name="查看核验历史", exact=True).click()
+            expect(dialog.get_by_text("审核记录编号：SCHOOL-2026-001")).to_be_visible()
+            assert IDENTITY_EVENTS["history"] == 3
+            dialog.get_by_role("button", name="关闭", exact=True).click()
+
+            # A rejected application can also be withdrawn; do not require
+            # resubmission first. Use an independent mocked admin decision.
+            person.get_by_role("button", name="实名认证", exact=True).click()
+            person.get_by_placeholder("请输入 2-10 位中文真实姓名").fill(TEST_REAL_NAME)
+            person.get_by_role("button", name="提交认证", exact=True).click()
+            expect(person.locator(".user-card .verify-tag").get_by_text("待人工核验", exact=True)).to_be_visible()
+            page.reload()
+            expect(page.get_by_text("待人工核验", exact=True)).to_be_visible()
+            page.get_by_role("button", name="详情", exact=True).click()
+            dialog.get_by_role("button", name="读取待核验资料", exact=True).click()
+            dialog.get_by_role("button", name="驳回", exact=True).click()
+            page.get_by_placeholder("校方核验记录编号").fill("SCHOOL-2026-NEW")
+            page.get_by_role("button", name="提交人工结论", exact=True).click()
+            expect(page.get_by_text("核验未通过", exact=True)).to_be_visible()
+            page.get_by_role("button", name="详情", exact=True).click()
+            expect(dialog.get_by_role("button", name="读取待核验资料")).to_have_count(0)
+            dialog.get_by_role("button", name="查看核验历史", exact=True).click()
+            expect(dialog.get_by_text("审核记录编号：SCHOOL-2026-001")).to_be_visible()
+            dialog.get_by_role("button", name="关闭", exact=True).click()
+            person.reload()
+            expect(person.locator(".user-card .verify-tag").get_by_text("核验未通过", exact=True)).to_be_visible()
+            expect(person.get_by_role("button", name="重新申请认证", exact=True)).to_be_visible()
+            person.get_by_role("button", name="撤回身份核验", exact=True).click()
+            person.get_by_role("button", name="确认撤回", exact=True).click()
+            expect(person.locator(".user-card .verify-tag").get_by_text("未实名", exact=True)).to_be_visible()
+            assert IDENTITY_EVENTS["withdraw"] == 3 and not IDENTITY["name"]
+            participant.close()
+
+            # Admin defaults (unconfigured per-dialog buttons) must also be Chinese.
+            page.get_by_role("button", name="禁用", exact=True).click()
+            admin_msgbox = page.locator(".el-message-box:visible")
+            expect(admin_msgbox.get_by_role("button", name="确定", exact=True)).to_be_visible()
+            expect(admin_msgbox.get_by_role("button", name="取消", exact=True)).to_be_visible()
+            admin_msgbox.get_by_role("button", name="取消", exact=True).click()
             assert not errors, errors
             browser.close()
         print("PASS: production UI/isolated mock auth, cross-tab logout, role and password routes, SSE personal/truncation, admin verification, withdrawal and scoped privacy")

@@ -14,7 +14,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import request, { friendlyError } from '../../api'
 import PageNav from '../../components/PageNav.vue'
 import { validStrongPassword } from '../../utils/sessionPolicy'
-import { adminUserListRow, verificationLabel, validEvidenceReference, pendingVerificationDetail } from '../../utils/verificationPolicy'
+import { adminUserListRow, verificationLabel, validEvidenceReference, pendingVerificationDetail, verificationHistoryEntry } from '../../utils/verificationPolicy'
 import { avatarUrl } from '../../avatars'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 
@@ -34,6 +34,7 @@ const reviewError = ref('')
 const historyVisible = ref(false)
 const historyRows = ref([])
 const historyLoading = ref(false)
+const historyError = ref('')
 const historyPage = ref(1)
 const historyTotal = ref(null)
 const HISTORY_SIZE = 20
@@ -44,9 +45,13 @@ let historyController = null
 let detailExpiry = null
 let historyExpiry = null
 const PRIVATE_VIEW_MS = 10 * 60 * 1000
-const canDecide = computed(() => !!reviewDetail.value && detailVisible.value
-  && currentUser.value?.id !== detailRow.value?.id
-  && detailRow.value?.id === reviewDetail.value.id && detailRow.value?.verificationStatus === 'PENDING')
+// History is an independent, explicit and audited read, not an action on
+// the pending queue. It remains available after rejection, approval or withdrawal.
+const canReadHistory = computed(() => detailVisible.value && !!detailRow.value?.id
+  && currentUser.value?.role === 'admin' && currentUser.value.id !== detailRow.value.id)
+const canReadPendingDetail = computed(() => canReadHistory.value && detailRow.value?.verificationStatus === 'PENDING')
+const canDecide = computed(() => !!reviewDetail.value && canReadPendingDetail.value
+  && detailRow.value.id === reviewDetail.value.id)
 
 
 async function load() {
@@ -160,6 +165,7 @@ function discardHistory() {
   historyRows.value = []
   historyVisible.value = false
   historyLoading.value = false
+  historyError.value = ''
   historyPage.value = 1
   historyTotal.value = null
 }
@@ -169,7 +175,7 @@ function discardHistory() {
 async function readPendingVerification() {
   discardReviewDetails()
   const id = detailRow.value?.id
-  if (!detailVisible.value || !id || id === currentUser.value?.id || detailRow.value.verificationStatus !== 'PENDING') return
+  if (!canReadPendingDetail.value) return
   const run = ++detailSequence
   const controller = new AbortController()
   detailController = controller
@@ -178,7 +184,7 @@ async function readPendingVerification() {
     const { data } = await request.get('/admin/users/' + id + '/verification-detail', {
       signal: controller.signal, headers: { 'Cache-Control': 'no-store' }
     })
-    if (run !== detailSequence || !detailVisible.value || detailRow.value?.id !== id) return
+    if (run !== detailSequence || !canReadPendingDetail.value || detailRow.value?.id !== id) return
     reviewDetail.value = data?.success ? pendingVerificationDetail(data.data, id) : null
     if (!reviewDetail.value) reviewError.value = '未取得有效待核验资料，请刷新状态后重试。'
     else detailExpiry = setTimeout(discardReviewDetails, PRIVATE_VIEW_MS)
@@ -194,7 +200,7 @@ async function readPendingVerification() {
 
 async function readHistory(next = 1) {
   const id = detailRow.value?.id
-  if (!id || !detailVisible.value || id === currentUser.value?.id) return
+  if (!canReadHistory.value) return
   clearTimeout(historyExpiry)
   const run = ++historySequence
   historyController?.abort()
@@ -202,27 +208,25 @@ async function readHistory(next = 1) {
   historyController = controller
   historyVisible.value = true
   historyLoading.value = true
+  historyError.value = ''
   historyPage.value = typeof next === 'number' ? next : 1
   historyRows.value = []
+  historyTotal.value = null
   try {
     const { data } = await request.get('/admin/users/' + id + '/verification-history', {
       params: { page: historyPage.value, size: HISTORY_SIZE }, signal: controller.signal,
       headers: { 'Cache-Control': 'no-store' }
     })
-    if (run !== historySequence || !detailVisible.value || detailRow.value?.id !== id) return
-    historyRows.value = (data?.success && Array.isArray(data.data) ? data.data : [])
-      .filter(record => record.userId === id)
-      .map(record => ({
-        id: record.id, reviewerId: record.reviewerId, approved: record.approved === true,
-        // Legacy free-form evidence may contain raw personal data. Hide malformed references rather than displaying them.
-        evidenceReference: validEvidenceReference(record.evidenceReference) ? record.evidenceReference : null,
-        evidenceHidden: !!record.evidenceReference && !validEvidenceReference(record.evidenceReference),
-        reviewedAt: record.reviewedAt, evidenceRedactedAt: record.evidenceRedactedAt
-      }))
+    if (run !== historySequence || !canReadHistory.value || detailRow.value?.id !== id) return
+    if (!data?.success || !Array.isArray(data.data)) {
+      historyError.value = '未取得有效核验历史，请重试。'
+      return
+    }
+    historyRows.value = data.data.map(record => verificationHistoryEntry(record, id)).filter(Boolean)
     historyTotal.value = Number.isFinite(data.total) ? data.total : null
     historyExpiry = setTimeout(discardHistory, PRIVATE_VIEW_MS)
   } catch (e) {
-    if (run === historySequence) ElMessage.error(errorMessage(e, '暂时无法读取核验历史'))
+    if (run === historySequence && canReadHistory.value) historyError.value = errorMessage(e, '暂时无法读取核验历史')
   } finally {
     if (run === historySequence) {
       historyLoading.value = false
@@ -282,6 +286,12 @@ watch(detailVisible, visible => {
     discardReviewDetails()
     discardHistory()
     detailRow.value = null
+  }
+}, { flush: 'sync' })
+watch(canReadHistory, allowed => {
+  if (!allowed) {
+    discardReviewDetails()
+    discardHistory()
   }
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
@@ -426,7 +436,7 @@ onMounted(load)
         </el-descriptions-item>
         <el-descriptions-item label="注册时间">{{ fmt(detailRow.createdAt) }}</el-descriptions-item>
       </el-descriptions>
-      <div v-if="detailRow?.verificationStatus === 'PENDING' && detailRow.id !== currentUser?.id" class="review-box">
+      <div v-if="canReadPendingDetail" class="review-box">
         <el-alert type="warning" :closable="false" title="仅为人工核验读取必要资料；读取操作会记录，页面10分钟自动隐藏。完成校方材料核对后才可提交结论。" />
         <el-button v-if="!reviewDetail" size="small" type="primary" plain :loading="reviewLoading" @click="readPendingVerification">读取待核验资料</el-button>
         <p v-if="reviewError" class="muted">{{ reviewError }}</p>
@@ -436,15 +446,19 @@ onMounted(load)
         </el-descriptions>
         <el-button v-if="reviewDetail" size="small" text @click="discardReviewDetails">隐藏待核验资料</el-button>
       </div>
-      <div v-if="detailRow?.verificationStatus === 'PENDING' && detailRow.id !== currentUser?.id" class="review-box">
+      <div v-if="canReadHistory" class="review-box">
         <el-button v-if="!historyVisible" size="small" @click="readHistory()">查看核验历史</el-button>
         <template v-else>
           <div class="history-head">
             <strong>历史人工审核记录</strong>
             <el-button size="small" text @click="discardHistory">隐藏核验历史</el-button>
           </div>
-          <p class="muted">历史证据按运营留存政策处理。仅显示授权审核记录和仍保留的证据编号；不含原始身份材料，10分钟自动隐藏。</p>
-          <div v-loading="historyLoading" class="history-scroll">
+          <p class="muted">读取操作会记录。历史证据按运营留存政策处理。仅显示授权审核记录和仍保留的证据编号；不含原始身份材料，10分钟自动隐藏。</p>
+          <div v-if="historyError" role="alert">
+            <p class="muted">{{ historyError }}</p>
+            <el-button size="small" @click="readHistory(historyPage)">重试读取</el-button>
+          </div>
+          <div v-else v-loading="historyLoading" class="history-scroll">
             <el-empty v-if="!historyLoading && !historyRows.length" description="暂无核验历史" :image-size="48" />
             <article v-for="entry in historyRows" :key="entry.id" class="history-item">
               <el-tag :type="entry.approved ? 'success' : 'info'" size="small">{{ entry.approved ? '人工审核通过' : '未通过' }}</el-tag>
@@ -453,12 +467,12 @@ onMounted(load)
               <p v-if="entry.evidenceRedactedAt" class="muted">清除时间：{{ fmt(entry.evidenceRedactedAt) }}</p>
             </article>
           </div>
-          <PageNav :page="historyPage" :size="HISTORY_SIZE" :count="historyRows.length" :has-next="historyTotal === null ? undefined : historyPage * HISTORY_SIZE < historyTotal" :loading="historyLoading" @change="readHistory" />
+          <PageNav v-if="!historyError" :page="historyPage" :size="HISTORY_SIZE" :count="historyRows.length" :has-next="historyTotal === null ? undefined : historyPage * HISTORY_SIZE < historyTotal" :loading="historyLoading" @change="readHistory" />
         </template>
       </div>
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
-        <template v-if="detailRow?.verificationStatus === 'PENDING' && detailRow.id !== currentUser?.id">
+        <template v-if="canReadPendingDetail">
           <el-button type="danger" plain :loading="acting" :disabled="!canDecide" @click="verifyIdentity(detailRow, false)">驳回</el-button>
           <el-button type="primary" :loading="acting" :disabled="!canDecide" @click="verifyIdentity(detailRow, true)">人工核验通过</el-button>
         </template>

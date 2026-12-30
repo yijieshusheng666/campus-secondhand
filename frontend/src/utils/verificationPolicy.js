@@ -58,3 +58,19 @@ export function pendingVerificationDetail(data, id) {
       || typeof data.realName !== 'string' || !data.realName.trim()) return null
   return { id, stuid: data.stuid, realName: data.realName, verificationStatus: 'PENDING' }
 }
+
+/** Retained review metadata is scoped to the selected person; never show raw or
+ * already-redacted evidence even if a stale API returned it. */
+export function verificationHistoryEntry(record, selectedId) {
+  if (!record || record.userId !== selectedId || !Number.isSafeInteger(record.id)
+      || record.id <= 0 || !Number.isSafeInteger(record.reviewerId) || record.reviewerId <= 0
+      || typeof record.approved !== 'boolean') return null
+  const redacted = !!record.evidenceRedactedAt
+  const referenceValid = validEvidenceReference(record.evidenceReference)
+  return {
+    id: record.id, reviewerId: record.reviewerId, approved: record.approved,
+    evidenceReference: !redacted && referenceValid ? record.evidenceReference.trim() : null,
+    evidenceHidden: !redacted && !!record.evidenceReference && !referenceValid,
+    reviewedAt: record.reviewedAt, evidenceRedactedAt: record.evidenceRedactedAt
+  }
+}

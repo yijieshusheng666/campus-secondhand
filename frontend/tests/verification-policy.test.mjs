@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { maskedStudentId, adminUserListRow, pendingVerificationDetail, verificationLabel, verificationState, canWithdrawVerification, validEvidenceReference } from '../src/utils/verificationPolicy.js'
+import { maskedStudentId, adminUserListRow, pendingVerificationDetail, verificationLabel, verificationState, canWithdrawVerification, validEvidenceReference, verificationHistoryEntry } from '../src/utils/verificationPolicy.js'
 
 test('admin summary discards raw name, secrets and unmasked student ID defensively', () => {
   const row = adminUserListRow({ id: 3, username: '测试同学', stuid: '202600123456',
@@ -34,4 +34,22 @@ test('reference field accepts bounded identifiers, rejects free-form private mat
   for (const invalid of ['', '   ', '原始材料 内容', 'https://example.test/sensitive-doc', '13800138000', '123456789012345678', 'X'.repeat(121)]) {
     assert.equal(validEvidenceReference(invalid),false,invalid)
   }
+})
+
+test('retained history is independent of current review state and scoped to selected user', () => {
+  const source = { id: 1, userId: 3, reviewerId: 2, approved: true,
+    evidenceReference: 'SCH-2026-017', realName: '不要披露', stuid: '202600123456',
+    reviewedAt: '2026-12-30T12:00:00', evidenceRedactedAt: null }
+  assert.equal(verificationHistoryEntry(source, 4), null)
+  assert.equal(verificationHistoryEntry(null, 3), null)
+  const result = verificationHistoryEntry(source, 3)
+  assert.equal(result.evidenceReference, 'SCH-2026-017')
+  for (const privateField of ['realName','stuid','userId']) assert.equal(result[privateField], undefined)
+  assert.equal(verificationHistoryEntry({ ...source, approved: 'true' }, 3), null)
+  const malformed = verificationHistoryEntry({ ...source, evidenceReference: '原始材料 私密文本' }, 3)
+  assert.equal(malformed.evidenceReference, null)
+  assert.equal(malformed.evidenceHidden, true)
+  const redacted = verificationHistoryEntry({ ...source, evidenceRedactedAt: '2026-12-31T12:00:00' }, 3)
+  assert.equal(redacted.evidenceReference, null)
+  assert.equal(redacted.evidenceHidden, false)
 })
