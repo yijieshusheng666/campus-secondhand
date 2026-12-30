@@ -1,6 +1,7 @@
 <script setup>
 import { getPages } from '../utils/pages.js'
 import { isRouteId } from '../utils/sessionPolicy.js'
+import { readRecipientAvailability, isRecipientUnavailable } from '../utils/conversationPolicy.js'
 import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -25,6 +26,8 @@ const loading = ref(false)
 const opening = ref(false), canSend = ref(false), conversationError = ref('')
 const sending = ref(false), hasOlder = ref(false), olderLoading = ref(false)
 const MESSAGE_SIZE = 100
+const REFRESH_INTERVAL = 5000
+const MIN_REFRESH_INTERVAL = 4000
 let convSeq = 0, messageSeq = 0, conversationRevision = 0, refreshing = false
 let alive = true
 let openController = null, assistController = null
@@ -39,7 +42,7 @@ const assistSummary = ref('')
 const assistPoints = ref([])
 const assistScripts = ref([])
 
-let timer = null
+let timer = null, lastRefreshAt = 0
 
 function isActive(c) {
   return active.value && active.value.goodsId === c.goodsId && active.value.peerId === c.peerId
@@ -66,7 +69,9 @@ function conversationKey() {
 }
 async function loadMessages({ quiet = false, older = false } = {}) {
   if (!active.value || !user.value) return
-  const key = conversationKey(), revision = conversationRevision, run = ++messageSeq
+  const key = conversationKey(), revision = conversationRevision, run = ++messageSeq, accountId = user.value.id
+  const isCurrent = () => alive && run === messageSeq && revision === conversationRevision
+    && key === conversationKey() && user.value?.id === accountId
   const params = { goodsId: active.value.goodsId, peerId: active.value.peerId, size: MESSAGE_SIZE }
   const scrollHeight = bodyRef.value?.scrollHeight || 0
   const scrollTop = bodyRef.value?.scrollTop || 0
@@ -74,19 +79,22 @@ async function loadMessages({ quiet = false, older = false } = {}) {
   if (!quiet && !older) loading.value = true
   if (older) olderLoading.value = true
   try {
-    const { data } = await api.get('/messages', { params, silent: quiet })
-    if (!alive || run !== messageSeq || revision !== conversationRevision || key !== conversationKey()) return
-    const batch = Array.isArray(data) ? data : []
+    const { data, response } = await api.get('/messages', { params, silent: quiet })
+    if (!isCurrent() || !Array.isArray(data)) return
+    // Resolve eligibility in the same authorized history request; no separate
+    // polling endpoint or inference from an empty list / failed HTTP request.
+    const available = readRecipientAvailability(response?.headers)
+    if (available !== null) canSend.value = available
+    const batch = data
     if (older || !messages.value.length) hasOlder.value = batch.length >= MESSAGE_SIZE
     const merged = new Map([...messages.value, ...batch].map(m => [m.id, m]))
     messages.value = [...merged.values()].sort((a, b) => a.id - b.id)
     await nextTick()
-    if (!alive || run !== messageSeq || revision !== conversationRevision || key !== conversationKey()) return
+    if (!isCurrent()) return
     if (older && bodyRef.value) bodyRef.value.scrollTop = scrollTop + (bodyRef.value.scrollHeight - scrollHeight)
     else if (!quiet || scrollHeight - scrollTop - (bodyRef.value?.clientHeight || 0) < 80) scrollToBottom()
   } catch (e) {
-    if (alive && run === messageSeq && revision === conversationRevision
-      && [400, 403, 404].includes(e.response?.status)) {
+    if (isCurrent() && [400, 403, 404].includes(e.response?.status)) {
       resetConversation('当前会话已不可用，请选择其他会话。')
     }
   }
@@ -143,11 +151,12 @@ async function openConversation(conv) {
   const options = { silent: true, signal: controller.signal }
   opening.value = true
   try {
-    const { data: batch } = await api.get('/messages', {
+    const { data: batch, response } = await api.get('/messages', {
       ...options, params: { goodsId, peerId, size: MESSAGE_SIZE }
     })
     if (!isCurrent()) return
     if (!Array.isArray(batch)) throw new Error('Invalid conversation response')
+    const available = readRecipientAvailability(response?.headers)
 
     // A previously authorized conversation remains readable even if the peer
     // is disabled or a former listing is no longer publicly visible. It must
@@ -170,7 +179,7 @@ async function openConversation(conv) {
       goodsTitle: conv.goodsTitle || batch[0]?.goodsTitle || '',
       peerName: peer?.username || conv.peerName || ''
     }
-    canSend.value = !!peer
+    canSend.value = !!peer && available !== false
     messages.value = [...batch].sort((a, b) => a.id - b.id)
     hasOlder.value = batch.length >= MESSAGE_SIZE
     await nextTick()
@@ -283,7 +292,23 @@ async function sendMessage() {
       ElMessage.error(data.message || '发送失败')
     }
   } catch (e) {
-    if (isCurrent()) ElMessage.error(friendlyError(e.response?.status, e.response?.data, '发送失败，请稍后重试'))
+    if (!isCurrent()) return
+    const status = e.response?.status, data = e.response?.data
+    if (isRecipientUnavailable(status, data)) {
+      // Fence a previously sent history poll (possibly showing the recipient
+      // enabled). Keep authorized history and this conversation's unsent draft.
+      messageSeq++
+      canSend.value = false
+      ElMessage.warning('对方暂不可联系，未发送的内容已保留')
+      // A fresh authorized snapshot is allowed to re-enable it, e.g. if an
+      // administrator restored the peer meanwhile. Never resend the draft.
+      await loadMessages({ quiet: true })
+    } else {
+      ElMessage.error(friendlyError(status, data, '发送失败，请稍后重试'))
+      // Losing the conversation relationship is different from a disabled
+      // peer. Recheck via the ACL-enforced GET before changing active state.
+      if ([403, 404].includes(status)) await loadMessages({ quiet: true })
+    }
   } finally {
     if (isCurrent()) sending.value = false
   }
@@ -407,17 +432,26 @@ function modeText(mode) {
   return mode === 'api' ? 'AI 生成' : '规则模板'
 }
 
+async function refreshConversation() {
+  if (!alive || refreshing || opening.value || loading.value || olderLoading.value || document.hidden) return
+  const now = performance.now()
+  if (now - lastRefreshAt < MIN_REFRESH_INTERVAL) return
+  lastRefreshAt = now
+  refreshing = true
+  try { await Promise.all([loadMessages({ quiet: true }), loadConversations()]) }
+  finally { refreshing = false }
+}
+
 onMounted(() => {
   if (!user.value) return
+  lastRefreshAt = performance.now()
   void loadConversations()
   void resolveFromQuery()
-  // 轮询刷新，模拟实时对话（演示用，无需 WebSocket）
-  timer = setInterval(async () => {
-    if (refreshing || opening.value || loading.value || olderLoading.value || document.hidden) return
-    refreshing = true
-    try { await Promise.all([loadMessages({ quiet: true }), loadConversations()]) }
-    finally { refreshing = false }
-  }, 5000)
+  // Existing five-second history refresh also reconciles recipient capability.
+  // Focus/visibility is coalesced with this same refresh, including bursts.
+  timer = setInterval(refreshConversation, REFRESH_INTERVAL)
+  window.addEventListener('focus', refreshConversation)
+  document.addEventListener('visibilitychange', refreshConversation)
 })
 
 onUnmounted(() => {
@@ -426,6 +460,8 @@ onUnmounted(() => {
   openController?.abort()
   assistController?.abort()
   if (timer) clearInterval(timer)
+  window.removeEventListener('focus', refreshConversation)
+  document.removeEventListener('visibilitychange', refreshConversation)
 })
 </script>
 

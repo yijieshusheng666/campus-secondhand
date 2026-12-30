@@ -9,6 +9,7 @@ import com.example.demo.entity.User;
 @Mapper
 public interface UserMapper {
     User findById(@Param("id") Long id);
+    Boolean findEnabledById(@Param("id") Long id);
     User findByIdForUpdate(@Param("id") Long id);
     User findByStuid(@Param("stuid") String stuid);
     User findByStuidForUpdate(@Param("stuid") String stuid);

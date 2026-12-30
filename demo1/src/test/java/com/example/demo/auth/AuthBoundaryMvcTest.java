@@ -58,6 +58,7 @@ class AuthBoundaryMvcTest {
                 admin=user(3L,"admin3","admin",STRONG),old=user(4L,"admin","admin","admin123");
         for(User u:List.of(buyer,seller,admin,old))usersData.put(u.getId(),u);
         when(users.findById(anyLong())).thenAnswer(i->usersData.get(i.getArgument(0)));
+        when(users.findEnabledById(anyLong())).thenAnswer(i->{User u=usersData.get(i.getArgument(0));return u==null?null:u.getEnabled();});
         when(users.findByIdForUpdate(anyLong())).thenAnswer(i->usersData.get(i.getArgument(0)));
         when(users.findByStuidForUpdate(anyString())).thenAnswer(i->usersData.values().stream().filter(u->u.getStuid().equals(i.getArgument(0))).findFirst().orElse(null));
         when(users.updatePassword(anyLong(),anyString(),anyBoolean())).thenAnswer(i->{
@@ -195,4 +196,51 @@ class AuthBoundaryMvcTest {
                 .andExpect(status().isOk());
         verify(messages).findConversations(1L,20,20L);
     }
+    @Test void authorizedConversationAdvertisesOnlyCurrentRecipientCapability() throws Exception {
+        Goods item=new Goods();item.setId(7L);item.setUserId(2L);item.setStatus(Goods.STATUS_ON_SALE);item.setTitle("Demo");
+        when(goods.findById(7L)).thenReturn(item);
+        when(messages.hasConversation(7L,1L,2L)).thenReturn(1);
+        Message historical=new Message();historical.setId(90L);historical.setContent("Existing chat");
+        when(messages.findConversationPage(eq(7L),eq(1L),eq(2L),isNull(),eq(100))).thenReturn(List.of(historical));
+        when(messages.insert(any(Message.class))).thenReturn(1);
+        Cookie buyer=session(1);
+        String header="X-Conversation-Recipient-Available";
+        mvc.perform(get("/api/messages").cookie(buyer).param("goodsId","7").param("peerId","2"))
+                .andExpect(status().isOk()).andExpect(header().string(header,"true"))
+                .andExpect(header().string("Cache-Control",org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$[0].content").value("Existing chat"));
+        usersData.get(2L).setEnabled(false);
+        mvc.perform(get("/api/messages").cookie(buyer).param("goodsId","7").param("peerId","2"))
+                .andExpect(status().isOk()).andExpect(header().string(header,"false"))
+                .andExpect(jsonPath("$[0].content").value("Existing chat"));
+        mvc.perform(post("/api/messages").cookie(buyer).header("X-CSRF-Guard","1")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"goodsId\":7,\"toUserId\":2,\"content\":\"blocked draft\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("RECIPIENT_UNAVAILABLE"));
+        verify(messages,never()).insert(any(Message.class));
+        usersData.get(2L).setEnabled(true);
+        mvc.perform(get("/api/messages").cookie(buyer).param("goodsId","7").param("peerId","2"))
+                .andExpect(status().isOk()).andExpect(header().string(header,"true"));
+        mvc.perform(post("/api/messages").cookie(buyer).header("X-CSRF-Guard","1")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"goodsId\":7,\"toUserId\":2,\"content\":\"restored draft\"}"))
+                .andExpect(status().isOk());
+        verify(messages).insert(argThat(m->m.getContent().equals("restored draft")));
+    }
+
+    @Test void recipientCapabilityIsNotDisclosedForUnauthorizedPairs() throws Exception {
+        Goods item=new Goods();item.setId(7L);item.setUserId(2L);item.setStatus(Goods.STATUS_ON_SALE);
+        when(goods.findById(7L)).thenReturn(item);
+        Cookie buyer=session(1), seller=session(2);
+        String header="X-Conversation-Recipient-Available";
+        usersData.get(3L).setEnabled(false);
+        mvc.perform(get("/api/messages").cookie(seller).param("goodsId","7").param("peerId","3"))
+                .andExpect(status().isForbidden()).andExpect(header().doesNotExist(header));
+        mvc.perform(post("/api/messages").cookie(seller).header("X-CSRF-Guard","1")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"goodsId\":7,\"toUserId\":3,\"content\":\"unrelated\"}"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").doesNotExist());
+        usersData.get(2L).setEnabled(false);
+        mvc.perform(get("/api/messages").cookie(buyer).param("goodsId","7").param("peerId","2"))
+                .andExpect(status().isForbidden()).andExpect(header().doesNotExist(header));
+        verify(messages,never()).insert(any(Message.class));
+    }
+
 }

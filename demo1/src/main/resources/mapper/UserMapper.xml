@@ -40,6 +40,9 @@
     <select id="findById" resultMap="userMap">
         SELECT <include refid="cols"/> FROM users WHERE id=#{id}
     </select>
+    <select id="findEnabledById" resultType="java.lang.Boolean">
+        SELECT enabled FROM users WHERE id=#{id}
+    </select>
     <select id="findByIdForUpdate" resultMap="userMap">
         SELECT <include refid="cols"/> FROM users WHERE id=#{id} FOR UPDATE
     </select>

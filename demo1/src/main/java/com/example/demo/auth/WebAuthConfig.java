@@ -1,5 +1,6 @@
 package com.example.demo.auth;
 
+import com.example.demo.controller.MessageController;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.*;
 
@@ -17,6 +18,7 @@ public class WebAuthConfig implements WebMvcConfigurer {
         registry.addMapping("/api/**").allowedOrigins(origins.corsOrigins())
                 .allowedMethods("GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS")
                 .allowedHeaders("Content-Type","X-CSRF-Guard","Accept")
+                .exposedHeaders(MessageController.RECIPIENT_AVAILABLE_HEADER)
                 .allowCredentials(true).maxAge(600);
     }
 }
