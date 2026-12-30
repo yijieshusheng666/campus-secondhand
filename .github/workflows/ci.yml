@@ -138,6 +138,8 @@ jobs:
           python tests/customer_upload_ui.py
           python tests/message_navigation_browser.py
           python tests/catalog_search_ui.py
+          python tests/address_keyboard_ui.py
+          python tests/message_recipient_browser.py
       - uses: actions/upload-artifact@v4
         with:
           name: frontend-dist
@@ -290,6 +292,27 @@ jobs:
           python frontend/tests/customer_upload_live.py
           python frontend/tests/session_boundaries_live.py
           python frontend/tests/live_ai_boundaries_fixed.py
+      - name: Start fresh seller suspension and identity regression stack
+        run: |
+          # Each group uses real rate limits and independently disposable fixtures.
+          docker compose down --volumes --remove-orphans
+          docker compose up --wait --wait-timeout 300
+          curl -fsS http://127.0.0.1:8091/healthz
+      - name: Genuine seller, knowledge identity, address and chat regressions
+        env:
+          PLAYWRIGHT_BROWSER_CHANNEL: ""
+          CAMPUS_DISPUTE_E2E_BASE: http://127.0.0.1:8091
+          CAMPUS_DISPUTE_E2E_ADMIN_STUID: ciadmin
+          CAMPUS_DISPUTE_E2E_ADMIN_PASSWORD: CiTestOnly2026Strong!
+          CAMPUS_TEST_ISOLATED: "1"
+          CAMPUS_BASE: http://127.0.0.1:8091
+          WEB_ADMIN_STUID: ciadmin
+          WEB_ADMIN_PASSWORD: CiTestOnly2026Strong!
+        run: |
+          python frontend/tests/seller_disabled_real_e2e.py
+          python frontend/tests/admin_identity_live.py
+          python frontend/tests/address_keyboard_live.py
+          python frontend/tests/message_recipient_live.py
       - name: Logs on failure
         if: failure()
         run: PUBLIC_ORIGIN=https://localhost:18443 TLS_HOST_BIND=127.0.0.1 TLS_HOST_PORT=18443 docker compose -f docker-compose.yml -f docker-compose.tls.yml logs --no-color --tail=100
