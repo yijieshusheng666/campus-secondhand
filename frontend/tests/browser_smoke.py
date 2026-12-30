@@ -175,7 +175,10 @@ class Handler(BaseHTTPRequestHandler):
 def login(page, account):
     page.get_by_placeholder("请输入学号").filter(visible=True).fill(account)
     page.get_by_placeholder("请输入密码").filter(visible=True).fill("TestAccount2026#")
-    page.get_by_role("button", name="登录", exact=True).click()
+    with page.expect_response(lambda r: urlparse(r.url).path == "/api/login" and r.request.method == "POST") as login_response:
+        page.get_by_role("button", name="登录", exact=True).click()
+    assert login_response.value.ok and login_response.value.json()["success"]
+    page.wait_for_url(lambda url: urlparse(url).path != "/login", timeout=15000)
 
 
 def main():
