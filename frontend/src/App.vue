@@ -5,7 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import ChatPanel from './components/ChatPanel.vue'
 import { navIcon, navTint } from './icons'
 import { avatarUrl } from './avatars'
-import { currentUser, sessionChecking, sessionRevision, logoutSession } from './session'
+import { currentUser, sessionChecking, sessionRevision, sessionStatus, sessionRetryReady, refreshSession, logoutSession } from './session'
 import { protectedRedirect } from './router'
 
 const route = useRoute()
@@ -28,12 +28,40 @@ const visibleNavs = computed(() => (user.value?.role === 'admin'
   ? [...navs, { path: '/admin', label: '管理端' }]
   : navs))
 
+// Private content is mounted only for an authoritative, permitted account.
+// The unavailable state intentionally keeps the intended URL, without running
+// private component requests or recursively navigating to the login route.
+const privateRoute = computed(() => route.meta.requiresAuth || route.meta.adminOnly || !!user.value?.mustChangePassword && route.path !== '/login')
+const canRenderRoute = computed(() => !privateRoute.value || (
+  sessionStatus.value === 'authenticated' && !!user.value && !protectedRedirect(route, user.value)
+))
+let redirectFlight = null
+let loggingOut = false
+
+function replaceOnce(target) {
+  const fullPath = router.resolve(target).fullPath
+  if (route.fullPath === fullPath) return Promise.resolve()
+  if (redirectFlight) return redirectFlight.promise
+  const attempt = { promise: null }
+  redirectFlight = attempt
+  attempt.promise = router.replace(target).catch(() => {
+    // The view gate remains closed when a navigation is superseded or fails.
+  }).finally(() => {
+    if (redirectFlight === attempt) redirectFlight = null
+  })
+  return attempt.promise
+}
+
 // A cross-tab login/logout must hide private views immediately, not just on navigation.
-watch([currentUser, sessionChecking], ([next, checking]) => {
-  if (checking) return
-  const redirect = protectedRedirect(route, next)
-  if (redirect) router.replace(redirect)
+watch([currentUser, sessionChecking, sessionStatus], ([next, checking, status]) => {
+  if (loggingOut || checking || status === 'unknown' || status === 'unavailable') return
+  const redirect = protectedRedirect(route, next, status)
+  if (redirect) void replaceOnce(redirect)
 }, { flush: 'post' })
+
+function retrySession() {
+  if (sessionRetryReady.value && !sessionChecking.value) void refreshSession({ force: true })
+}
 
 // 悬浮智能客服：纯自控面板，不依赖任何 UI 库组件
 const chatVisible = ref(false)
@@ -48,7 +76,7 @@ try { fabTipVisible.value = !localStorage.getItem('fabTipClosed') } catch { /* O
 const hideFabOnMobile = computed(() => route.path.startsWith('/messages'))
 
 function toggleChat() {
-  if (user.value?.mustChangePassword) return
+  if (user.value?.mustChangePassword || sessionStatus.value === 'unavailable') return
   chatVisible.value = !chatVisible.value
   if (chatVisible.value) {
     fabTipVisible.value = false
@@ -57,6 +85,7 @@ function toggleChat() {
 }
 
 watch(sessionRevision, () => { chatVisible.value = false })
+watch(sessionStatus, status => { if (status === 'unavailable') chatVisible.value = false })
 function onGoHome() {
   chatVisible.value = false
   router.push('/')
@@ -74,11 +103,13 @@ async function onLogout() {
   } catch {
     return
   }
+  loggingOut = true
   try {
     await logoutSession()
     ElMessage.success('已退出登录')
-    router.replace('/login')
+    await replaceOnce('/login')
   } catch { ElMessage.error('退出失败，请检查网络后重试') }
+  finally { loggingOut = false }
 }
 </script>
 
@@ -115,18 +146,33 @@ async function onLogout() {
             <span class="username">{{ user.username }}</span>
             <el-button link type="danger" @click="onLogout">退出</el-button>
           </template>
+          <el-button v-else-if="sessionStatus === 'unavailable'" type="warning" plain round :disabled="!sessionRetryReady" :loading="sessionChecking" @click="retrySession">重试验证</el-button>
+          <span v-else-if="sessionStatus === 'unknown' && sessionChecking" role="status">验证中…</span>
           <el-button v-else type="primary" round @click="router.push('/login')">登录 / 注册</el-button>
         </div>
       </div>
     </header>
 
     <main class="main">
-      <router-view v-if="!sessionChecking || !!user || !route.meta.requiresAuth" :key="sessionRevision" />
+      <section v-if="privateRoute && sessionStatus === 'unavailable'" class="session-recovery" role="alert" aria-live="polite">
+        <h2>暂时无法验证登录状态</h2>
+        <p>网络或服务暂不可用，已安全隐藏账户内容。恢复后可以继续当前页面，无需重复登录。</p>
+        <div class="session-recovery-actions">
+          <el-button type="primary" :disabled="!sessionRetryReady" :loading="sessionChecking" @click="retrySession">
+            {{ sessionRetryReady ? '重试验证' : '请稍后重试' }}
+          </el-button>
+          <router-link to="/">返回首页</router-link>
+        </div>
+      </section>
+      <div v-else-if="!canRenderRoute" class="session-recovery" role="status">
+        {{ sessionStatus === 'anonymous' ? '正在跳转至登录页…' : '正在验证登录状态…' }}
+      </div>
+      <router-view v-else :key="sessionRevision" />
     </main>
 
     <!-- 悬浮智能客服：传送到 body，彻底脱离页面布局与层叠上下文影响 -->
     <Teleport to="body">
-      <button @click="toggleChat" class="chat-fab" :class="{ 'hide-on-mobile': hideFabOnMobile }" type="button" data-version="v3" title="智能客服 (v3)">
+      <button v-if="sessionStatus !== 'unavailable'" @click="toggleChat" class="chat-fab" :class="{ 'hide-on-mobile': hideFabOnMobile }" type="button" data-version="v3" title="智能客服 (v3)">
         <img class="chat-fab-icon" src="/images/icons/bot.svg" alt="智能客服" />
         <transition name="fade">
           <span v-if="fabTipVisible" class="fab-tip">有问题？问一问</span>
@@ -135,7 +181,7 @@ async function onLogout() {
 
       <transition name="slide">
         <div v-show="chatVisible" class="chat-widget">
-          <ChatPanel v-if="!user?.mustChangePassword" :key="sessionRevision" @close="chatVisible = false" @go-home="onGoHome" />
+          <ChatPanel v-if="!user?.mustChangePassword && sessionStatus !== 'unavailable'" :visible="chatVisible" :key="sessionRevision" @close="chatVisible = false" @go-home="onGoHome" />
         </div>
       </transition>
     </Teleport>
@@ -274,6 +320,22 @@ body {
 }
 .avatar { background: #ffd21e; color: var(--ink-color); font-size: 14px; font-weight: 600; }
 .username { font-size: 14px; }
+
+.session-recovery {
+  max-width: 620px;
+  margin: 40px auto;
+  padding: 28px 24px;
+  box-sizing: border-box;
+  background: #fff;
+  border-radius: 14px;
+  text-align: center;
+  color: var(--ink-color);
+  overflow-wrap: anywhere;
+}
+.session-recovery h2 { margin-top: 0; font-size: 19px; }
+.session-recovery p { line-height: 1.65; color: #65615b; }
+.session-recovery-actions { display: flex; justify-content: center; align-items: center; gap: 18px; flex-wrap: wrap; }
+.session-recovery-actions a { color: #625b35; text-decoration: none; }
 
 .main {
   max-width: 1200px;

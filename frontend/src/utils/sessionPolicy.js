@@ -28,7 +28,10 @@ export function safeReturnPath(value) {
   } catch { return '/' }
 }
 
-export function routeRedirect({ requiresAuth, adminOnly, path, fullPath }, user) {
+export function routeRedirect({ requiresAuth, adminOnly, path, fullPath }, user, status = user ? 'authenticated' : 'anonymous') {
+  // An unavailable/unknown snapshot is not a confirmed logout. The App view
+  // gates private rendering and shows a recovery action on the intended route.
+  if (status === 'unavailable' || status === 'unknown') return null
   if (user?.mustChangePassword && path !== '/change-password' && path !== '/login') return { path: '/change-password' }
   if ((requiresAuth || adminOnly) && !user) return { path: '/login', query: { redirect: safeReturnPath(fullPath) } }
   if (adminOnly && user?.role !== 'admin') return { path: '/forbidden' }

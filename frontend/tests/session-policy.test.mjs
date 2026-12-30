@@ -43,3 +43,11 @@ test('legacy escrow statuses are explicitly simulation labels', () => {
   assert.equal(escrowLabel('平台托管'), '模拟托管')
   assert.equal(escrowLabel('已放款'), '模拟放款')
 })
+
+
+test('temporary unknown or unavailable session keeps intended private route for gated recovery', () => {
+  const route = { requiresAuth: true, adminOnly: true, path: '/admin/overview', fullPath: '/admin/overview' }
+  assert.equal(routeRedirect(route, null, 'unavailable'), null)
+  assert.equal(routeRedirect(route, null, 'unknown'), null)
+  assert.deepEqual(routeRedirect(route, null, 'anonymous'), { path: '/login', query: { redirect: '/admin/overview' } })
+})

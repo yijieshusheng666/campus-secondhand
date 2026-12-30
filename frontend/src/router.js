@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { sessionReady, refreshSession } from './session.js'
+import { sessionReady, refreshSession, sessionStatus } from './session.js'
 import { routeRedirect } from './utils/sessionPolicy.js'
 
 const privateRoute = { requiresAuth: true }
@@ -34,8 +34,8 @@ const routes = [
 
 const router = createRouter({ history: createWebHistory(), routes })
 
-export function protectedRedirect(route, user) {
-  return routeRedirect({ ...route.meta, path: route.path, fullPath: route.fullPath }, user)
+export function protectedRedirect(route, user, status = sessionStatus.value) {
+  return routeRedirect({ ...route.meta, path: route.path, fullPath: route.fullPath }, user, status)
 }
 router.beforeEach(async to => {
   const user = to.meta.adminOnly ? await refreshSession({ force: true }) : await sessionReady()
