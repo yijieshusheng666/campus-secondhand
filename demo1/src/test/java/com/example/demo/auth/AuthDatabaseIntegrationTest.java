@@ -109,6 +109,12 @@ class AuthDatabaseIntegrationTest {
         assertFalse(call("GET","/api/users/"+buyerId,null,null,false).json().has("stuid"));
         assertFalse(call("GET","/api/users/"+buyerId,seller,null,false).json().has("stuid"));
 
+        for(String malformedName:List.of("··","·李","李··四")) {
+            Reply invalidName=call("POST","/api/user/verify",buyer,json.writeValueAsString(Map.of("realName",malformedName)),false);
+            assertEquals(400,invalidName.status());
+            assertEquals("NONE",users.findById(buyerId).getVerificationStatus());
+            assertNull(users.findById(buyerId).getRealName());
+        }
         Reply pending=call("POST","/api/user/verify",buyer,"{\"realName\":\"李四\",\"verified\":true}",false);
         assertEquals(200,pending.status());
         assertEquals("PENDING",pending.json().path("verificationStatus").asText());
@@ -136,6 +142,15 @@ class AuthDatabaseIntegrationTest {
         assertTrue(detail.cache().contains("no-store"));
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_privacy_events WHERE user_id=? AND actor_id=? AND action='REVIEW_DETAIL'",
                 Integer.class,buyerId,administrator.getId()));
+        for(String invalidRef:List.of("https://example.invalid/fixture", "A".repeat(121), "00000000000", "０００００００００００","000-0000-0000")) {
+            Reply invalid=call("PUT","/api/admin/users/"+buyerId+"/verification",admin,
+                    json.writeValueAsString(Map.of("approved",true,"evidenceReference",invalidRef)),false);
+            assertEquals(400,invalid.status(),invalid.json().toString());
+            assertEquals("PENDING",users.findById(buyerId).getVerificationStatus());
+            assertFalse(users.findById(buyerId).getVerified());
+            assertNull(users.findById(buyerId).getVerificationEvidence());
+            assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=?",Integer.class,buyerId));
+        }
         Reply approved=call("PUT","/api/admin/users/"+buyerId+"/verification",admin,decision,false);
         assertEquals(200,approved.status(),approved.json().toString());
         assertTrue(approved.json().path("success").asBoolean());
@@ -229,6 +244,8 @@ class AuthDatabaseIntegrationTest {
                 "停用人",old,"LEGACY-DISABLED-REF",old,disabled);
         jdbc.update("INSERT INTO identity_verification_audit(user_id,reviewer_id,approved,evidence_reference,reviewed_at,identity_data_version) VALUES(?,?,?,?,?,0)",
                 approvedUser,reviewer.getId(),true,"LEGACY-APPROVED-REF",old);
+        jdbc.update("INSERT INTO identity_verification_audit(user_id,reviewer_id,approved,evidence_reference,reviewed_at,identity_data_version) VALUES(?,?,?,?,?,0)",
+                approvedUser,reviewer.getId(),true,"https://example.invalid/legacy-test",old);
         privacy.maintain(); // default retention disabled: only encryption.
         User migrated=users.findById(claimant);
         assertEquals("PENDING",migrated.getVerificationStatus());assertEquals(1,migrated.getIdentityDataVersion());
@@ -238,9 +255,15 @@ class AuthDatabaseIntegrationTest {
         String reviewerCookie=cookie(login(reviewerSid,PASSWORD));
         assertEquals("旧身份",call("GET","/api/admin/users/"+claimant+"/verification-detail",reviewerCookie,null,false)
                 .json().path("data").path("realName").asText());
-        assertEquals("LEGACY-APPROVED-REF",call("GET","/api/admin/users/"+approvedUser+"/verification-history",reviewerCookie,null,false)
-                .json().path("data").get(0).path("evidenceReference").asText());
-        assertEquals(1,jdbc.queryForObject("SELECT identity_data_version FROM identity_verification_audit WHERE user_id=?",Integer.class,approvedUser));
+        Reply legacyHistory=call("GET","/api/admin/users/"+approvedUser+"/verification-history",reviewerCookie,null,false);
+        assertEquals(200,legacyHistory.status());
+        JsonNode legacyRows=legacyHistory.json().path("data");
+        assertEquals(2,legacyRows.size());
+        assertTrue(legacyRows.get(0).path("evidenceHidden").asBoolean());
+        assertTrue(legacyRows.get(0).path("evidenceReference").isNull());
+        assertFalse(legacyHistory.json().toString().contains("example.invalid"));
+        assertEquals("LEGACY-APPROVED-REF",legacyRows.get(1).path("evidenceReference").asText());
+        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=? AND identity_data_version=1 AND evidence_reference IS NOT NULL",Integer.class,approvedUser));
 
         // Separately test explicit operator retention in the disposable test DB only.
         var policy=new com.example.demo.service.IdentityPrivacy(users,identityAudit,identityEvents,transactions,cipher,30,30,30,30);
@@ -250,8 +273,40 @@ class AuthDatabaseIntegrationTest {
         User approvedRemaining=users.findById(approvedUser);
         assertTrue(approvedRemaining.getVerified());assertNotNull(approvedRemaining.getRealName());
         assertNull(approvedRemaining.getVerificationEvidence());
-        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=? AND approved=TRUE",Integer.class,approvedUser));
-        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=? AND evidence_reference IS NULL AND evidence_redacted_at IS NOT NULL",Integer.class,approvedUser));
+        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=? AND approved=TRUE",Integer.class,approvedUser));
+        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM identity_verification_audit WHERE user_id=? AND evidence_reference IS NULL AND evidence_redacted_at IS NOT NULL",Integer.class,approvedUser));
         assertTrue(login(claimantSid,PASSWORD).json().path("success").asBoolean(),"student login survives redaction");
     }
+    @Test void categoryBoundariesRejectInvalidCreatesAndEditsWithoutDatabaseMutation() throws Exception {
+        String adminSid=sid();
+        User administrator=new User();administrator.setStuid(adminSid);administrator.setUsername("Category QA");
+        administrator.setPassword(passwords.encode(PASSWORD));administrator.setRole("admin");administrator.setEnabled(true);
+        administrator.setCreatedAt(LocalDateTime.now());assertEquals(1,users.insert(administrator));
+        String admin=cookie(login(adminSid,PASSWORD));
+        String categoryName=("cat"+UUID.randomUUID().toString().replace("-","")).substring(0,20);
+        for(Map<String,Object> invalid:List.<Map<String,Object>>of(Map.of("name",categoryName,"emoji","x".repeat(21)),
+                Map.of("name",categoryName,"sortOrder",-1),Map.of("name",categoryName,"sortOrder",1000),
+                Map.of("name",categoryName,"sortOrder",1.5),Map.of("name",categoryName,"emoji",42))) {
+            Reply rejected=call("POST","/api/admin/categories",admin,json.writeValueAsString(invalid),false);
+            assertEquals(400,rejected.status());
+            assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM categories WHERE name=?",Integer.class,categoryName));
+        }
+        String icon="📦".repeat(8);
+        Reply created=call("POST","/api/admin/categories",admin,json.writeValueAsString(Map.of("name",categoryName,"emoji",icon,"sortOrder",999)),false);
+        assertEquals(200,created.status(),created.json().toString());
+        long id=created.json().path("categoryId").asLong();
+        assertEquals(icon,jdbc.queryForObject("SELECT emoji FROM categories WHERE id=?",String.class,id));
+        for(Map<String,Object> invalid:List.<Map<String,Object>>of(Map.of("name",categoryName,"emoji","x".repeat(21),"sortOrder",0),
+                Map.of("name",categoryName,"emoji","📚","sortOrder",-1))) {
+            Reply rejected=call("PUT","/api/admin/categories/"+id,admin,json.writeValueAsString(invalid),false);
+            assertEquals(400,rejected.status());
+            assertEquals(icon,jdbc.queryForObject("SELECT emoji FROM categories WHERE id=?",String.class,id));
+            assertEquals(999,jdbc.queryForObject("SELECT sort_order FROM categories WHERE id=?",Integer.class,id));
+        }
+        Reply updated=call("PUT","/api/admin/categories/"+id,admin,json.writeValueAsString(Map.of("name",categoryName,"emoji","👨‍👩‍👧‍👦","sortOrder",0)),false);
+        assertEquals(200,updated.status());
+        assertEquals(0,jdbc.queryForObject("SELECT sort_order FROM categories WHERE id=?",Integer.class,id));
+        assertEquals(200,call("DELETE","/api/admin/categories/"+id,admin,null,false).status());
+    }
+
 }

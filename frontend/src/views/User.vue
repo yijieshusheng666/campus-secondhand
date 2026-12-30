@@ -15,7 +15,7 @@ import { categories as categoryList, loadCategories } from '../categories'
 import { AVATARS, avatarUrl } from '../avatars'
 import { formatTime } from '../utils/format'
 import { currentUser as user, patchUser, logoutSession, reloadUser, sessionGeneration } from '../session'
-import { verificationState, verificationLabel, canWithdrawVerification } from '../utils/verificationPolicy'
+import { verificationState, verificationLabel, canWithdrawVerification, validRealName, REAL_NAME_ERROR } from '../utils/verificationPolicy'
 
 const router = useRouter()
 
@@ -181,8 +181,8 @@ async function submitVerify() {
   const id = user.value.id
   const generation = sessionGeneration()
   const realName = verifyForm.value.realName.trim()
-  if (!realName) {
-    ElMessage.warning('请填写真实姓名')
+  if (!validRealName(realName)) {
+    ElMessage.warning(REAL_NAME_ERROR)
     return
   }
   verifying.value = true
@@ -773,7 +773,7 @@ onBeforeUnmount(() => {
           <span class="verify-label">真实姓名</span>
           <el-input v-model="verifyForm.realName" placeholder="请输入 2-10 位中文真实姓名" autocomplete="off" />
         </div>
-        <p class="verify-note">提交后需等待管理员依据校方记录人工核验，通过后才显示实名标识。</p>
+        <p class="verify-note">请输入2–10个中文字符，间隔点（·或・）只能分隔姓名；不能仅填写间隔点。提交后需等待管理员依据校方记录人工核验，通过后才显示实名标识。</p>
       </template>
       <p v-else-if="verified" class="verify-tip">当前校园身份已由管理员依据校方记录人工核验。</p>
       <p v-else-if="verificationStatus === 'PENDING'" class="verify-tip">申请已提交，等待管理员人工核验，尚未实名认证。</p>

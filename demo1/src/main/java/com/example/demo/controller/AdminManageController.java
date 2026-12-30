@@ -29,6 +29,7 @@ import com.example.demo.service.OrderLifecycle;
 import com.example.demo.auth.PasswordPolicy;
 import com.example.demo.mapper.AuthSessionMapper;
 import com.example.demo.service.IdentityPrivacy;
+import com.example.demo.service.IdentityInput;
 import com.example.demo.service.OrderStateMachine;
 import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
@@ -179,12 +180,13 @@ public class AdminManageController {
     @Transactional
     public ResponseEntity<?> verifyIdentity(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         if (!activeAdminLocked()) return forbidden();
-        User user = userMapper.findByIdForUpdate(id);
-        String evidence = body.get("evidenceReference") instanceof String ref?ref.trim():"";
         if (id.equals(AuthContext.requireUserId())) return ResponseEntity.badRequest().body(ApiResponses.fail("不能审批自己的实名申请"));
-        if (user == null || user.getRealName() == null || !"PENDING".equals(user.getVerificationStatus()) || evidence.isBlank() || evidence.length() > 200 || evidence.codePoints().anyMatch(Character::isISOControl))
-            return ResponseEntity.badRequest().body(ApiResponses.fail("需先核对学校权威记录并填写证据编号"));
+        String evidence = IdentityInput.evidenceReference(body == null ? null : body.get("evidenceReference"));
+        if (evidence == null) return ResponseEntity.badRequest().body(ApiResponses.fail(IdentityInput.REFERENCE_ERROR));
         if (!(body.get("approved") instanceof Boolean)) return ResponseEntity.badRequest().body(ApiResponses.fail("请选择审核结论"));
+        User user = userMapper.findByIdForUpdate(id);
+        if (user == null || user.getRealName() == null || !"PENDING".equals(user.getVerificationStatus()))
+            return ResponseEntity.badRequest().body(ApiResponses.fail("需先核对学校权威记录并填写证据编号"));
         if(!identityPrivacy.reviewedClaimRecently(user,AuthContext.requireUserId()))
             return ResponseEntity.status(409).body(ApiResponses.fail("请先打开本次待审身份详情并核对校方记录（30分钟内有效）"));
         boolean approved = boolOf(body.get("approved"));

@@ -21,7 +21,7 @@ import com.example.demo.entity.Category;
 import com.example.demo.mapper.CategoryMapper;
 import com.example.demo.mapper.GoodsMapper;
 import com.example.demo.web.ApiResponses;
-import com.example.demo.web.RequestUtils;
+import com.example.demo.web.CategoryInput;
 
 /**
  * 商品分类：前台读取（公开），管理端增删改查（/api/admin/categories，由拦截器要求 admin）。
@@ -29,8 +29,6 @@ import com.example.demo.web.RequestUtils;
 @RestController
 @RequestMapping("/api")
 public class CategoryController {
-
-    private static final int MAX_NAME = 20;
 
     @Autowired
     private CategoryMapper categoryMapper;
@@ -48,23 +46,19 @@ public class CategoryController {
     @PostMapping("/admin/categories")
     @Transactional
     public ResponseEntity<?> create(@RequestBody Map<String, Object> body) {
+        CategoryInput input;
+        try { input = CategoryInput.parse(body); }
+        catch (IllegalArgumentException invalid) { return ResponseEntity.badRequest().body(ApiResponses.fail(invalid.getMessage())); }
         categoryMapper.lockAllIds();
-        String name = RequestUtils.textOf(body, "name");
-        String emoji = RequestUtils.textOf(body, "emoji");
-        Integer sortOrder = RequestUtils.intOf(body, "sortOrder");
-
-        String invalid = validateName(name);
-        if (invalid != null) {
-            return ResponseEntity.badRequest().body(ApiResponses.fail(invalid));
-        }
+        String name = input.name();
         if (categoryMapper.countByName(name) > 0) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("分类「" + name + "」已存在"));
         }
 
         Category category = new Category();
         category.setName(name);
-        category.setEmoji(emoji.isEmpty() ? "📦" : emoji);
-        category.setSortOrder(sortOrder == null ? 0 : sortOrder);
+        category.setEmoji(input.emoji());
+        category.setSortOrder(input.sortOrder() == null ? 0 : input.sortOrder());
         category.setCreatedAt(LocalDateTime.now());
         categoryMapper.insert(category);
 
@@ -76,19 +70,15 @@ public class CategoryController {
     @PutMapping("/admin/categories/{id}")
     @Transactional
     public ResponseEntity<?> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        CategoryInput input;
+        try { input = CategoryInput.parse(body); }
+        catch (IllegalArgumentException invalid) { return ResponseEntity.badRequest().body(ApiResponses.fail(invalid.getMessage())); }
         categoryMapper.lockAllIds();
         Category category = categoryMapper.findById(id);
         if (category == null) {
             return ResponseEntity.status(404).body(ApiResponses.fail("分类不存在"));
         }
-        String newName = RequestUtils.textOf(body, "name");
-        String emoji = RequestUtils.textOf(body, "emoji");
-        Integer sortOrder = RequestUtils.intOf(body, "sortOrder");
-
-        String invalid = validateName(newName);
-        if (invalid != null) {
-            return ResponseEntity.badRequest().body(ApiResponses.fail(invalid));
-        }
+        String newName = input.name();
         if (categoryMapper.countByNameExcludingId(newName, id) > 0) {
             return ResponseEntity.badRequest().body(ApiResponses.fail("分类「" + newName + "」已存在"));
         }
@@ -96,9 +86,9 @@ public class CategoryController {
         String oldName = category.getName();
         // FK ON UPDATE CASCADE preserves references atomically.
         category.setName(newName);
-        category.setEmoji(emoji.isEmpty() ? "📦" : emoji);
-        if (sortOrder != null) {
-            category.setSortOrder(sortOrder);
+        category.setEmoji(input.emoji());
+        if (input.sortOrder() != null) {
+            category.setSortOrder(input.sortOrder());
         }
         categoryMapper.update(category);
         if(!oldName.equals(newName))index.enqueueCategory(newName);
@@ -126,13 +116,4 @@ public class CategoryController {
         return ResponseEntity.ok(ApiResponses.ok("分类已删除"));
     }
 
-    private String validateName(String name) {
-        if (name == null || name.isBlank()) {
-            return "请填写分类名称";
-        }
-        if (name.length() > MAX_NAME) {
-            return "分类名称不能超过 " + MAX_NAME + " 字";
-        }
-        return null;
-    }
 }

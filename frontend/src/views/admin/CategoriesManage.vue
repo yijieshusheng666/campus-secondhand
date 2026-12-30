@@ -7,6 +7,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request, { friendlyError } from '../../api'
 import { loadCategories } from '../../categories'
+import { categoryPayload, categoryTextLength, nextCategorySort, CATEGORY_NAME_MAX, CATEGORY_EMOJI_MAX, CATEGORY_SORT_MIN, CATEGORY_SORT_MAX } from '../../utils/categoryPolicy'
 
 const rows = ref([])
 const loading = ref(false)
@@ -34,7 +35,7 @@ function openCreate() {
   form.id = null
   form.name = ''
   form.emoji = '📦'
-  form.sortOrder = rows.value.length ? Math.max(...rows.value.map(r => r.sortOrder || 0)) + 1 : 0
+  form.sortOrder = nextCategorySort(rows.value)
   dialogVisible.value = true
 }
 
@@ -47,16 +48,13 @@ function openEdit(row) {
 }
 
 async function save() {
-  if (!form.name.trim()) {
-    ElMessage.warning('请填写分类名称')
+  if (saving.value) return
+  const { payload, error } = categoryPayload(form)
+  if (error) {
+    ElMessage.warning(error)
     return
   }
   saving.value = true
-  const payload = {
-    name: form.name.trim(),
-    emoji: form.emoji.trim(),
-    sortOrder: Number(form.sortOrder) || 0
-  }
   try {
     const { data } = form.id
       ? await request.put(`/admin/categories/${form.id}`, payload)
@@ -141,13 +139,16 @@ onMounted(load)
     <el-dialog v-model="dialogVisible" :title="form.id ? '编辑分类' : '新增分类'" width="420px">
       <el-form label-position="top" @submit.prevent="save">
         <el-form-item label="分类名称">
-          <el-input v-model="form.name" placeholder="例如：图书教材" maxlength="20" show-word-limit />
+          <el-input v-model="form.name" placeholder="例如：图书教材" />
+          <span class="field-limit">{{ categoryTextLength(form.name) }}/{{ CATEGORY_NAME_MAX }} 字符</span>
         </el-form-item>
         <el-form-item label="图标 emoji（首页胶囊没有专属图片时显示）">
-          <el-input v-model="form.emoji" placeholder="例如：📚" maxlength="8" />
+          <el-input v-model="form.emoji" placeholder="例如：📚" />
+          <span class="field-limit">{{ categoryTextLength(form.emoji) }}/{{ CATEGORY_EMOJI_MAX }} 字符；留空使用默认图标 📦</span>
         </el-form-item>
         <el-form-item label="排序（数字越小越靠前）">
-          <el-input-number v-model="form.sortOrder" :min="0" :max="999" />
+          <el-input-number v-model="form.sortOrder" :min="CATEGORY_SORT_MIN" :max="CATEGORY_SORT_MAX" :precision="0" />
+          <span class="field-limit">0–999 的整数。留空{{ form.id ? '保留原排序' : '默认 0' }}。</span>
         </el-form-item>
         <p v-if="form.id" class="rename-tip">改名会同步更新该分类下商品与求购里保存的分类名。</p>
       </el-form>
@@ -166,5 +167,6 @@ onMounted(load)
 .table-wrap { overflow-x: auto; }
 .cat-emoji { font-size: 18px; margin-right: 8px; vertical-align: middle; }
 .cat-name { font-size: 13px; color: var(--ink-color); font-weight: 500; }
+.field-limit { font-size: 12px; line-height: 1.5; color: #666; margin-left: 8px; }
 .rename-tip { font-size: 12px; color: #b8860b; margin: 0; line-height: 1.6; }
 </style>

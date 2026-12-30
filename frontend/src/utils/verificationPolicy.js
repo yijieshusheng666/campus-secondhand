@@ -1,3 +1,5 @@
+import { codePointLength, hasUnsafeScalar } from './unicodeInput.js'
+
 // Defense in depth: the admin list must never carry the pending applicant's raw
 // name, evidence record or unmasked student number into its rendered row.
 export function maskedStudentId(value) {
@@ -43,13 +45,28 @@ export function adminUserListRow(value) {
   }
 }
 
-export function validEvidenceReference(value) {
+// Mirrors the server IdentityInput contract. Count code points (not UTF-16 units)
+// so supplementary Han characters and multilingual school references are supported.
+export const REAL_NAME_ERROR = '请填写2–10个中文字符的真实姓名；间隔点（·或・）只能分隔姓名'
+export function validRealName(value) {
   if (typeof value !== 'string') return false
-  // References are record identifiers, not free-form copies of identity material.
+  const name = value.trim()
+  const length = codePointLength(name)
+  return length >= 2 && length <= 10 && /^\p{Script=Han}+(?:[·・]\p{Script=Han}+)*$/u.test(name)
+}
+
+export function validEvidenceReference(value) {
+  if (typeof value !== 'string' || hasUnsafeScalar(value)) return false
   const reference = value.trim()
-  // Do not accept full URL, mobile number, or common national-ID-shaped raw material.
-  return /^[\p{L}\p{N}_.:/#-]{1,120}$/u.test(reference)
-    && !reference.includes('://') && !/^\d{11}$|^\d{15}$|^\d{17}[0-9Xx]$/.test(reference)
+  const length = codePointLength(reference)
+  if (length < 1 || length > 120 || !/^[\p{L}\p{N}_.:/#-]+$/u.test(reference)
+      || !/[\p{L}\p{N}]/u.test(reference)) return false
+  if (reference.includes('://') || /^www\.|^\/\//i.test(reference)
+      || /^(?:https?|ftp|file|mailto|data|javascript|tel|sms):/i.test(reference)) return false
+  // Record identifiers are not raw phone/ID shaped values, including Unicode
+  // decimal digits and otherwise-allowed formatting separators.
+  const compact = reference.replace(/[_.:/#-]/g, '')
+  return !/^(?:\p{Nd}{11}|\p{Nd}{15}|\p{Nd}{17}[\p{Nd}Xx])$/u.test(compact)
 }
 
 export function pendingVerificationDetail(data, id) {
@@ -67,10 +84,11 @@ export function verificationHistoryEntry(record, selectedId) {
       || typeof record.approved !== 'boolean') return null
   const redacted = !!record.evidenceRedactedAt
   const referenceValid = validEvidenceReference(record.evidenceReference)
+  const hidden = record.evidenceHidden === true || (!!record.evidenceReference && !referenceValid)
   return {
     id: record.id, reviewerId: record.reviewerId, approved: record.approved,
-    evidenceReference: !redacted && referenceValid ? record.evidenceReference.trim() : null,
-    evidenceHidden: !redacted && !!record.evidenceReference && !referenceValid,
+    evidenceReference: !redacted && !hidden && referenceValid ? record.evidenceReference.trim() : null,
+    evidenceHidden: !redacted && hidden,
     reviewedAt: record.reviewedAt, evidenceRedactedAt: record.evidenceRedactedAt
   }
 }

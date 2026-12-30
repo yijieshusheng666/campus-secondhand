@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { maskedStudentId, adminUserListRow, pendingVerificationDetail, verificationLabel, verificationState, canWithdrawVerification, validEvidenceReference, verificationHistoryEntry } from '../src/utils/verificationPolicy.js'
+import { maskedStudentId, adminUserListRow, pendingVerificationDetail, verificationLabel, verificationState, canWithdrawVerification, validEvidenceReference, validRealName, verificationHistoryEntry } from '../src/utils/verificationPolicy.js'
 
 test('admin summary discards raw name, secrets and unmasked student ID defensively', () => {
   const row = adminUserListRow({ id: 3, username: '测试同学', stuid: '202600123456',
@@ -52,4 +52,22 @@ test('retained history is independent of current review state and scoped to sele
   const redacted = verificationHistoryEntry({ ...source, evidenceRedactedAt: '2026-12-31T12:00:00' }, 3)
   assert.equal(redacted.evidenceReference, null)
   assert.equal(redacted.evidenceHidden, false)
+})
+
+test('real names use Han code points with only internal nonrepeating middle-dot separators', () => {
+  for (const value of ['李四','𠮷野','阿·甲','阿・甲','甲'.repeat(10),'　甲乙　']) assert.equal(validRealName(value), true, value)
+  for (const value of ['', '··','・・','·甲','甲·','甲··乙','甲・·乙','甲','甲'.repeat(11),'甲 乙','Test甲','😀甲',42]) assert.equal(validRealName(value), false, String(value))
+})
+test('review identifier accepts Unicode maximum but rejects URLs and private-number shapes', () => {
+  for (const value of ['X','SCH/2026:42','校方-2026-03','𠮷'.repeat(120),'A'.repeat(120),' SCH-1 ']) assert.equal(validEvidenceReference(value), true)
+  for (const value of ['', '...', 'https://example.invalid/test','www.example.invalid','//example.invalid',
+    'tel:00000000000','A'.repeat(121),'𠮷'.repeat(121),'00000000000','０００００００００００','000-0000-0000',
+    '000000000000000','00000000000000000X','原始 资料','REF\n','REF\u0000','\ud800',42]) assert.equal(validEvidenceReference(value), false)
+})
+test('backend hidden marker never exposes conflicting legacy evidence even if a stale DTO includes it', () => {
+  const row={id:1,userId:2,reviewerId:3,approved:true,evidenceReference:'SCH-1',evidenceHidden:true}
+  const hidden=verificationHistoryEntry(row,2)
+  assert.equal(hidden.evidenceReference,null)
+  assert.equal(hidden.evidenceHidden,true)
+  assert.equal(verificationHistoryEntry({...row,evidenceRedactedAt:'2026-12-30'},2).evidenceHidden,false)
 })

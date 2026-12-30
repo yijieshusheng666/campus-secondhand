@@ -82,17 +82,23 @@ public class IdentityPrivacy {
     }
 
     public boolean recordDecision(User locked,boolean approved,Long reviewerId,String ref,LocalDateTime now){
+        String reference=IdentityInput.evidenceReference(ref);
+        if(reference==null)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,IdentityInput.REFERENCE_ERROR);
         protectLegacy(locked);
         String name=readName(locked);
         if(name==null||name.isBlank())throw new ResponseStatusException(HttpStatus.CONFLICT,"旧身份资料缺失，请重新申请核验");
-        String current=protectEvidence(locked.getId(),ref);
+        // Previously accepted malformed pending claims may still be rejected or
+        // withdrawn. Never newly certify such a claim, or alter historical decisions.
+        if(approved&&IdentityInput.realName(name)==null)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"当前身份申请姓名格式不符合要求，请申请人撤回后重新提交");
+        String current=protectEvidence(locked.getId(),reference);
         if(users.reviewVerification(locked.getId(),approved,approved?"APPROVED":"REJECTED",
                 reviewerId,current,approved?now:null)!=1)return false;
         IdentityAuditRecord row=new IdentityAuditRecord();
         row.setUserId(locked.getId());row.setReviewerId(reviewerId);row.setApproved(approved);row.setReviewedAt(now);
         // Both insert and encrypted-value write occur inside the caller's transaction.
         if(audit.appendEmpty(row)!=1||row.getId()==null)throw new IllegalStateException("Identity review audit write failed");
-        String historical=cipher.seal(auditBinding(row),ref);
+        String historical=cipher.seal(auditBinding(row),reference);
         if(audit.migrate(row.getId(),historical)!=1)throw new IllegalStateException("Identity review audit seal failed");
         return true;
     }
@@ -114,11 +120,16 @@ public class IdentityPrivacy {
             IdentityAuditRecord row=audit.findForUpdate(entry.getId());
             if(row==null||!userId.equals(row.getUserId()))continue;
             protectLegacyAudit(row);
-            String ref=row.getEvidenceReference()==null?null:cipher.open(
+            // A legacy nonconforming reference is retained encrypted under the
+            // existing retention policy, but must not be sent to the browser.
+            boolean redacted=row.getEvidenceRedactedAt()!=null;
+            String ref=redacted||row.getEvidenceReference()==null?null:cipher.open(
                     auditBinding(row),row.getEvidenceReference());
+            String safeRef=IdentityInput.evidenceReference(ref);
             Map<String,Object> view=new LinkedHashMap<>();
             view.put("id",row.getId());view.put("userId",row.getUserId());view.put("reviewerId",row.getReviewerId());
-            view.put("approved",row.isApproved());view.put("evidenceReference",ref);
+            view.put("approved",row.isApproved());view.put("evidenceReference",safeRef);
+            view.put("evidenceHidden",!redacted&&ref!=null&&safeRef==null);
             view.put("reviewedAt",row.getReviewedAt());view.put("evidenceRedactedAt",row.getEvidenceRedactedAt());
             result.add(view);
         }

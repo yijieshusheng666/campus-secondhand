@@ -13,6 +13,7 @@ import com.example.demo.entity.User;
 import com.example.demo.mapper.UserMapper;
 import com.example.demo.service.CreditService;
 import com.example.demo.service.IdentityPrivacy;
+import com.example.demo.service.IdentityInput;
 
 @RestController
 @RequestMapping("/api")
@@ -69,6 +70,8 @@ public class UserController {
     @Transactional
     public ResponseEntity<Map<String,Object>> verify(@RequestBody Map<String,Object> body) {
         Long id=AuthContext.requireUserId();
+        String realName=IdentityInput.realName(body==null?null:body.get("realName"));
+        if(realName==null)return fail(IdentityInput.NAME_ERROR);
         User user=users.findByIdForUpdate(id);
         if(user==null || !Boolean.TRUE.equals(user.getEnabled()))return fail("用户不存在或不可用");
         if(Boolean.TRUE.equals(user.getVerified()))return ResponseEntity.ok(status(user,"该账号已经人工核验"));
@@ -76,10 +79,6 @@ public class UserController {
             return ResponseEntity.ok(status(user,"身份信息已提交，等待管理员核验"));
         String stuid=user.getStuid()==null?"":user.getStuid();
         if(!stuid.matches("[A-Za-z0-9]{4,20}"))return fail("学号格式不正确");
-        Object raw=body.get("realName");
-        if(!(raw instanceof String))return fail("请填写真实姓名");
-        String realName=raw.toString().trim();
-        if(!realName.matches("^[\\p{IsHan}·]{2,10}$"))return fail("请填写2-10位中文真实姓名");
         LocalDateTime now=LocalDateTime.now();
         String encrypted=privacy.protectName(id,realName);
         if(users.submitVerification(id,encrypted,now)!=1)
