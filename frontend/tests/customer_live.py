@@ -147,7 +147,7 @@ def wanted(page,title,budget):
 
 def main():
     with sync_playwright() as p:
-        browser=p.chromium.launch(channel='chrome',headless=True)
+        browser=p.chromium.launch(channel=os.environ.get('PLAYWRIGHT_BROWSER_CHANNEL', 'chrome') or None, headless=True)
         sc,s=page_for(browser,'seller')
         bc,b=page_for(browser,'buyer')
         ac,a=page_for(browser,'admin')
