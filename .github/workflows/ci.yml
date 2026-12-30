@@ -137,6 +137,7 @@ jobs:
           python tests/customer_ui.py
           python tests/customer_upload_ui.py
           python tests/message_navigation_browser.py
+          python tests/catalog_search_ui.py
       - uses: actions/upload-artifact@v4
         with:
           name: frontend-dist
