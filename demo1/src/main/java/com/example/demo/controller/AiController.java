@@ -87,32 +87,50 @@ public class AiController {
             @RequestParam String keyword,
             @RequestParam(required = false) String category,
             @RequestParam(required = false) Double maxPrice,
-            @RequestParam(defaultValue = "12") int topK) {
-        String query = AiInputs.bounded(keyword, "keyword", 500).trim();
+            @RequestParam(defaultValue = "12") int topK,
+            @RequestParam(defaultValue = "1") int page) {
+        final String query;
+        try { query = com.example.demo.web.CatalogSearchQuery.normalize(keyword); }
+        catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(ApiResponses.fail(e.getMessage()));
+        }
         String selectedCategory = normalizeCategory(category);
         int count = AiInputs.range(topK, "topK", 1, 50);
+        int pageNumber = AiInputs.range(page, "page", 1, 10000);
         if (maxPrice != null && (!Double.isFinite(maxPrice) || maxPrice < 0 || maxPrice > 100000000))
             throw AiInputs.invalid("maxPrice");
-        if (query.isEmpty()) return ResponseEntity.ok(searchResult(List.of(), "unavailable"));
+        if (query.isEmpty()) return ResponseEntity.ok(searchResult(List.of(), List.of(), "unavailable", pageNumber, count, false));
+        // AI is an optional, bounded candidate source; it cannot suppress authoritative
+        // literal/keyword matches or determine whether goods are public.
         AiClient.SearchResult retrieval = aiClient.searchDetailed(query, Math.min(100, count * OVER_FETCH_FACTOR), null);
-        List<Long> ids = retrieval.hits().stream().map(hit -> ((Number)hit.get("goodsId")).longValue())
-                .distinct().toList();
-        Map<Long, Goods> rows = AiGoodsCandidates.batch(goodsMapper, ids);
-        List<Goods> filtered = new ArrayList<>();
-        for (Long id : ids) {
-            Goods goods = rows.get(id);
-            if (filtered.size() >= count) break;
-            if (!AiGoodsCandidates.listed(goods)) continue;
-            if (selectedCategory != null && !selectedCategory.equals(goods.getCategory())) continue;
-            if (maxPrice != null && (goods.getPrice() == null || goods.getPrice().doubleValue() > maxPrice)) continue;
-            filtered.add(goods);
-        }
-        return ResponseEntity.ok(searchResult(filtered, retrieval.mode()));
+        List<Long> ids = retrieval.hits().stream()
+                .map(hit -> ((Number)hit.get("goodsId")).longValue()).distinct().toList();
+        // A single ranked SQL read performs union, deduplication, availability, filter and pagination.
+        List<Goods> rows = goodsMapper.findPublicSearchPage(selectedCategory,query,maxPrice,ids,
+                count + 1, (long)(pageNumber - 1) * count);
+        boolean more = rows.size() > count;
+        List<Goods> filtered = rows.stream().limit(count)
+                .filter(AiGoodsCandidates::listed)
+                .filter(g -> selectedCategory == null || selectedCategory.equals(g.getCategory()))
+                .filter(g -> maxPrice == null || (g.getPrice() != null && g.getPrice().doubleValue() <= maxPrice))
+                .toList();
+        return ResponseEntity.ok(searchResult(filtered, ids, retrieval.mode(), pageNumber, count, more));
     }
 
-    private static Map<String, Object> searchResult(List<Goods> goods, String mode) {
-        return Map.of("success", true, "semantic", !goods.isEmpty() && !"unavailable".equals(mode),
-                "data", goods, "mode", mode, "embeddingMode", mode);
+    // Stable Java invocation for non-HTTP regression and internal callers.
+    public ResponseEntity<?> semanticSearch(String keyword, String category, Double maxPrice, int topK) {
+        return semanticSearch(keyword, category, maxPrice, topK, 1);
+    }
+
+    private static Map<String, Object> searchResult(List<Goods> goods, List<Long> aiIds, String mode,
+                                                     int page, int size, boolean more) {
+        Set<Long> candidates = Set.copyOf(aiIds);
+        boolean aiContributed = ("vector".equals(mode) || "tfidf".equals(mode))
+                && goods.stream().anyMatch(g -> candidates.contains(g.getId()));
+        return Map.of("success", true, "semantic", aiContributed,
+                "data", goods, "mode", mode, "embeddingMode", mode,
+                "searchMode", aiContributed && "vector".equals(mode) ? "hybrid" : "keyword",
+                "page", page, "size", size, "hasMore", more);
     }
 
     /** Admin-only and bounded. A too-large catalog must be handled with a migration/partition plan;

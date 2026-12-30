@@ -85,11 +85,18 @@ public class GoodsController {
 
     // 前台商品列表：只返回「在售」，支持分类、关键词（标题/分类/描述/课程号）
     @GetMapping
-    public List<Goods> list(@RequestParam(required = false) String category,
-                            @RequestParam(required = false) String keyword,
-                            @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="50") int size) {
+    public ResponseEntity<?> list(@RequestParam(required = false) String category,
+                                  @RequestParam(required = false) String keyword,
+                                  @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="50") int size) {
+        final String query;
+        try { query = com.example.demo.web.CatalogSearchQuery.normalize(keyword); }
+        catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(ApiResponses.fail(e.getMessage()));
+        }
         PageBounds b=PageBounds.of(page,size);
-        return goodsMapper.findAvailablePage(PageBounds.keyword(category),PageBounds.keyword(keyword),b.size(),b.offset());
+        String selected = PageBounds.keyword(category);
+        if (query.isEmpty()) return ResponseEntity.ok(goodsMapper.findAvailablePage(selected,"",b.size(),b.offset()));
+        return ResponseEntity.ok(goodsMapper.findPublicSearchPage(selected,query,null,List.of(),b.size(),b.offset()));
     }
 
     // 我发布的商品：包含全部状态，供个人中心管理（待审核 / 在售 / 已下架 / 已售 / 未通过）

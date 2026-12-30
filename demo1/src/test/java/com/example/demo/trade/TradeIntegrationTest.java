@@ -310,4 +310,68 @@ class TradeIntegrationTest {
         assertEquals(newName,goods.findById(g.getId()).getCategory());
         assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->db.update("UPDATE goods SET category='不存在的分类' WHERE id=?",g.getId()));
     }
+
+    @Test void catalogSearchUsesCurrentSqlAfterApprovalRefundRelistDespiteNonemptyStaleAi() throws Exception {
+        Account seller=user("user"),buyer=user("user"),admin=user("admin");
+        Long fresh=goods(seller,Goods.STATUS_PENDING),other=goods(seller,Goods.STATUS_ON_SALE);
+        Long hidden=goods(seller,Goods.STATUS_SOLD);
+        String title="实时课本"+UUID.randomUUID().toString().replace("-","").substring(0,12);
+        String course="CS"+UUID.randomUUID().toString().replace("-","").substring(0,10);
+        String category=goods.findById(fresh).getCategory();
+        db.update("UPDATE goods SET title=?,course_code=? WHERE id=?",title,course,fresh);
+        db.update("UPDATE goods SET title=? WHERE id=?",title+" 相似候选",other);
+        db.update("UPDATE goods SET title=? WHERE id=?",title+" 已售不应显示",hidden);
+        // Force the real MySQL search to run against deliberately stale AI results;
+        // the exact listing is absent from the AI index even after approval.
+        when(ai.searchDetailed(anyString(),anyInt(),isNull())).thenReturn(new AiClient.SearchResult(
+                List.of(Map.of("goodsId",other,"score",0.99),Map.of("goodsId",hidden,"score",0.98)), "tfidf"));
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("topK","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(other));
+        mvc.perform(body(put("/api/admin/goods/"+fresh+"/audit"),admin,Map.of("approved",true)))
+                .andExpect(status().isOk());
+        // No polling or waiting for the outbox worker: database state is authoritative now.
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("topK","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(fresh))
+                .andExpect(jsonPath("$.hasMore").value(true));
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("topK","1").param("page","2"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(other));
+        mvc.perform(get("/api/ai/search").param("keyword",course).param("category",category).param("topK","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(fresh));
+        mvc.perform(get("/api/goods").param("keyword",title).param("category",category).param("size","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(fresh));
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("category","不存在的分类"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("maxPrice","0"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+        long oid=order(buyer,fresh);
+        when(ai.searchDetailed(anyString(),anyInt(),isNull())).thenReturn(new AiClient.SearchResult(
+                List.of(Map.of("goodsId",fresh,"score",1.0),Map.of("goodsId",other,"score",0.9),
+                Map.of("goodsId",hidden,"score",0.8)), "tfidf"));
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("topK","12"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[?(@.id == "+fresh+")]").isEmpty())
+                .andExpect(jsonPath("$.data[?(@.id == "+hidden+")]").isEmpty());
+        transition(buyer,oid,OrderStateMachine.PAID);
+        transition(buyer,oid,OrderStateMachine.REFUNDING);
+        transition(seller,oid,OrderStateMachine.REFUNDED);
+        when(ai.searchDetailed(anyString(),anyInt(),isNull())).thenReturn(new AiClient.SearchResult(
+                List.of(Map.of("goodsId",other,"score",0.99)), "tfidf"));
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("topK","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(fresh));
+        mvc.perform(body(put("/api/goods/"+fresh+"/status"),seller,Map.of("status","已下架")))
+                .andExpect(status().isOk());
+        mvc.perform(body(put("/api/goods/"+fresh+"/status"),seller,Map.of("status","在售")))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("topK","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(fresh));
+        when(ai.searchDetailed(anyString(),anyInt(),isNull())).thenReturn(new AiClient.SearchResult(List.of(),"unavailable"));
+        mvc.perform(get("/api/ai/search").param("keyword",title).param("topK","1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(fresh))
+                .andExpect(jsonPath("$.semantic").value(false));
+        mvc.perform(get("/api/ai/search").param("keyword","ZZQX"+UUID.randomUUID().toString().replace("-","")))
+                .andExpect(status().isOk());
+        String tooLong="😀".repeat(501);
+        mvc.perform(get("/api/goods").param("keyword",tooLong)).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/ai/search").param("keyword",tooLong)).andExpect(status().isBadRequest());
+    }
+
 }

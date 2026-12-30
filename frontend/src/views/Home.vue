@@ -1,10 +1,10 @@
 <script setup>
 import { getPages } from '../utils/pages.js'
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
-import request from '../api'
+import request, { friendlyError } from '../api'
 import { categories as categoryList, loadCategories } from '../categories'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { categoryIcon } from '../icons'
@@ -13,6 +13,7 @@ import { useAddressBook } from '../composables/useAddressBook'
 import { isRouteId } from '../utils/sessionPolicy'
 import { goodsImageUrls, purchaseIntent } from '../utils/goodsIntent'
 import { aiSearchAvailable, noteAiSearchRateLimit } from '../utils/aiSearchBackoff'
+import { searchInputLength, searchInputError, mergeCatalogPages, catalogSearchMode, catalogFallbackAllowed } from '../utils/catalogSearch'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,9 +29,25 @@ const activeCategory = ref('全部')
 const keyword = ref('')
 const loading = ref(false)
 let searchSequence = 0
+let currentSearch = null
 const buying = ref(false)
-// 本次搜索实际走的链路：''（浏览）/ 'semantic'（语义召回）/ 'keyword'（关键词兜底）
+// Search state belongs to the submitted query, never whatever is currently being typed.
 const searchMode = ref('')
+const submittedKeyword = ref('')
+const submittedRaw = ref('')
+const searchError = ref('')
+const inputError = computed(() => searchInputError(keyword.value))
+const inputLength = computed(() => searchInputLength(keyword.value))
+const searchHasMore = ref(false)
+const searchPage = ref(1)
+const pendingInput = ref(false)
+const isCurrentSearch = ctx => currentSearch === ctx && ctx.sequence === searchSequence && !ctx.controller.signal.aborted
+function stopSearch() {
+  ++searchSequence
+  currentSearch?.controller.abort()
+  currentSearch = null
+}
+onBeforeUnmount(stopSearch)
 
 // 商品详情弹窗
 const detailVisible = ref(false)
@@ -66,59 +83,111 @@ async function loadGoodsReviews(goodsId) {
   }
 }
 
-async function loadGoods(sequence = ++searchSequence) {
-  loading.value = true
-  try {
-    const params = {}
-    if (activeCategory.value !== '全部') params.category = activeCategory.value
-    if (keyword.value.trim()) params.keyword = keyword.value.trim()
-    const { data } = await getPages(api, '/goods', { params, silent: true })
-    if (sequence === searchSequence) goodsList.value = Array.isArray(data) ? data : []
-  } catch {
-    if (sequence === searchSequence) {
-      goodsList.value = []
-      ElMessage.error('宝贝加载失败，请稍后重试')
-    }
-  } finally {
-    if (sequence === searchSequence) loading.value = false
+function searchParams(ctx) {
+  return {
+    ...(ctx.category ? { category: ctx.category } : {}),
+    ...(ctx.keyword ? { keyword: ctx.keyword } : {})
   }
 }
-
+function failSearch(ctx, error) {
+  if (!isCurrentSearch(ctx)) return
+  searchError.value = friendlyError(error?.response?.status, error?.response?.data,
+    '搜索请求失败，请检查关键词或稍后重试')
+  searchHasMore.value = false
+}
+async function loadKeyword(ctx) {
+  if (!isCurrentSearch(ctx)) return
+  loading.value = true
+  try {
+    const { data } = await getPages(api, '/goods', {
+      params: searchParams(ctx), signal: ctx.controller.signal, silent: true
+    })
+    if (!isCurrentSearch(ctx)) return
+    if (!Array.isArray(data)) throw new Error('Invalid catalog response')
+    goodsList.value = mergeCatalogPages([], data, ctx.category)
+    searchMode.value = ctx.keyword ? 'keyword' : ''
+    searchHasMore.value = false
+  } catch (error) {
+    failSearch(ctx, error)
+  } finally {
+    if (isCurrentSearch(ctx)) loading.value = false
+  }
+}
+async function fetchSearchPage(ctx, page) {
+  if (!isCurrentSearch(ctx)) return
+  loading.value = true
+  try {
+    const { data } = await api.get('/ai/search', {
+      params: { ...searchParams(ctx), topK: 12, page },
+      signal: ctx.controller.signal, silent: true
+    })
+    if (!isCurrentSearch(ctx)) return
+    if (!data?.success || !Array.isArray(data.data)) throw new Error('Invalid catalog response')
+    // The server's ranked union contains current DB matches even when AI returns
+    // nonempty unrelated hits, or no hits. A genuine empty result stays empty.
+    goodsList.value = mergeCatalogPages(page === 1 ? [] : goodsList.value, data.data, ctx.category)
+    searchMode.value = catalogSearchMode(data)
+    searchPage.value = page
+    searchHasMore.value = data.hasMore === true
+  } catch (error) {
+    if (!isCurrentSearch(ctx)) return
+    if (!catalogFallbackAllowed(error)) {
+      failSearch(ctx, error)
+      return
+    }
+    // Only a real rate limit starts cooldown. Unavailable AI/proxy falls back
+    // to the same authoritative lexical ranking, never to a truncated query.
+    if (error.response?.status === 429) noteAiSearchRateLimit(error.response.headers?.['retry-after'])
+    await loadKeyword(ctx)
+  } finally {
+    if (isCurrentSearch(ctx)) loading.value = false
+  }
+}
 function selectCategory(cate) {
   activeCategory.value = cate
   doSearch()
 }
-
+function onSearchInput() {
+  // Changing the text while a search is in flight invalidates that request.
+  if (loading.value && currentSearch && keyword.value !== currentSearch.raw) {
+    stopSearch()
+    loading.value = false
+    searchHasMore.value = false
+    pendingInput.value = true
+  }
+  if (searchError.value) searchError.value = ''
+}
 async function doSearch() {
-  const kw = keyword.value.trim()
-  const sequence = ++searchSequence
+  stopSearch()
+  const raw = keyword.value
+  searchError.value = ''
   searchMode.value = ''
-  if (!kw) return loadGoods(sequence)
-  if (!aiSearchAvailable()) {
-    searchMode.value = 'keyword'
-    return loadGoods(sequence)
+  searchHasMore.value = false
+  searchPage.value = 1
+  pendingInput.value = false
+  goodsList.value = []
+  submittedRaw.value = raw
+  submittedKeyword.value = raw.trim()
+  if (inputError.value) {
+    // Preserve the whole input for correction; do not issue either HTTP request.
+    searchError.value = inputError.value
+    loading.value = false
+    return
   }
+  const ctx = {
+    sequence: searchSequence, controller: new AbortController(), raw,
+    keyword: raw.trim(), category: activeCategory.value === '全部' ? null : activeCategory.value
+  }
+  currentSearch = ctx
   loading.value = true
-  try {
-    const params = { keyword: kw, topK: 12 }
-    if (activeCategory.value !== '全部') params.category = activeCategory.value
-    const { data } = await api.get('/ai/search', { params, silent: true })
-    if (sequence !== searchSequence) return
-    if (data.success && data.semantic && Array.isArray(data.data) && data.data.length) {
-      goodsList.value = data.data
-      const mode = data.embeddingMode || data.mode
-      searchMode.value = mode === 'vector' ? 'semantic' : 'keyword'
-      loading.value = false
-      return
-    }
-  } catch (error) {
-    // Only a real server 429 enables cooldown. During it, search still uses the
-    // local keyword endpoint; neither unavailable AI nor keyword fallback is advertised as semantic.
-    if (error.response?.status === 429) noteAiSearchRateLimit(error.response.headers?.['retry-after'])
-  }
-  if (sequence !== searchSequence) return
-  searchMode.value = 'keyword'
-  await loadGoods(sequence)
+  if (!ctx.keyword || !aiSearchAvailable()) return loadKeyword(ctx)
+  await fetchSearchPage(ctx, 1)
+}
+function loadMoreSearch() {
+  if (loading.value || !searchHasMore.value || !currentSearch || pendingInput.value ||
+      keyword.value !== currentSearch.raw || !isCurrentSearch(currentSearch)) return
+  if (!aiSearchAvailable()) return loadKeyword(currentSearch)
+  return fetchSearchPage(currentSearch, searchPage.value + 1)
 }
 
 async function showDetail(goods) {
@@ -234,8 +303,8 @@ async function confirmOrder() {
 }
 
 onMounted(async () => {
+  if (searchSequence === 0) doSearch()
   await loadCategories()
-  loadGoods()
   openFromQuery()
 })
 
@@ -276,8 +345,14 @@ async function openFromQuery() {
         <p class="hero-sub">校园里的二手宝贝 · 学长学姐放心转</p>
       </div>
       <div class="hero-search">
-        <el-input v-model="keyword" placeholder="搜校园好物，比如 MacBook、高数书" size="large" clearable
-          @keyup.enter="doSearch" @clear="doSearch" />
+        <div class="search-input">
+          <el-input v-model="keyword" placeholder="搜校园好物，比如 MacBook、高数书" size="large" clearable
+            aria-describedby="catalog-search-limit" @input="onSearchInput"
+            @keyup.enter="doSearch" @clear="doSearch" />
+          <span id="catalog-search-limit" :class="['search-limit', { invalid: inputError }]">
+            {{ inputLength }} / 500 字符
+          </span>
+        </div>
         <el-button type="primary" size="large" round @click="doSearch">搜一搜</el-button>
       </div>
     </section>
@@ -294,17 +369,21 @@ async function openFromQuery() {
     </div>
 
     <!-- 搜索链路提示：让"这次是怎么找到的"可见 -->
-    <div v-if="keyword.trim() && searchMode" class="search-mode">
+    <el-alert v-if="inputError || searchError" class="search-alert" type="warning" :closable="false"
+      :title="inputError || searchError" />
+    <p v-else-if="pendingInput" class="search-alert" role="status">关键词已修改，请重新搜索。</p>
+    <div v-if="submittedKeyword && searchMode" class="search-mode" aria-live="polite">
       <span class="sm-tag" :class="searchMode">
-        {{ searchMode === 'semantic' ? '🤖 语义匹配 · 按意思找货' : '🔤 关键词匹配' }}
+        {{ searchMode === 'hybrid' ? '🤖 关键词 + 语义匹配' : '🔤 关键词匹配' }}
       </span>
-      <span class="sm-count">共 {{ goodsList.length }} 件</span>
+      <span class="sm-count">{{ searchHasMore ? '已显示' : '共' }} {{ goodsList.length }} 件</span>
+      <span class="sm-query" :title="submittedKeyword">搜索：{{ submittedKeyword }}</span>
     </div>
 
     <!-- 宝贝卡片流 -->
     <div class="feed" v-loading="loading">
-      <el-empty v-if="!loading && goodsList.length === 0"
-        :description="keyword.trim() ? '没找到匹配的宝贝，换个说法试试' : '这个分类暂无宝贝，去看看别的吧'" />
+      <el-empty v-if="!loading && !inputError && !searchError && !pendingInput && goodsList.length === 0"
+        :description="submittedKeyword ? '没找到匹配的宝贝，换个说法试试' : '这个分类暂无宝贝，去看看别的吧'" />
       <div class="feed-grid">
         <div v-for="item in goodsList" :key="item.id" class="goods-card">
           <button type="button" class="gc-image-button" :aria-label="'查看' + item.title + '的详情'" @click="showDetail(item)">
@@ -325,6 +404,9 @@ async function openFromQuery() {
             </div>
           </div>
         </div>
+      </div>
+      <div v-if="searchHasMore && !pendingInput && keyword === submittedRaw" class="search-more">
+        <el-button :loading="loading" :disabled="loading" @click="loadMoreSearch">加载更多</el-button>
       </div>
     </div>
   </div>
@@ -472,7 +554,13 @@ async function openFromQuery() {
   background: #fff3c2;
   color: #8a6100;
 }
-.sm-tag.semantic { background: #e8f3ff; color: #1a5fb4; }
+.sm-tag.hybrid { background: #e8f3ff; color: #1a5fb4; }
+.search-input { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.search-limit { font-size: 11px; color: #6b5400; text-align: right; }
+.search-limit.invalid { color: #a12a25; font-weight: 600; }
+.search-alert { margin: 10px 0; }
+.sm-query { font-size: 12px; color: #666; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-more { text-align: center; margin: 18px 0; }
 .sm-count { font-size: 12px; color: #999; }
 
 /* C3/C4 详情弹窗里的附加区 */

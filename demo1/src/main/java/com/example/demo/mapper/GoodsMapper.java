@@ -17,6 +17,12 @@ public interface GoodsMapper {
 
     List<Goods> findAvailablePage(@Param("category") String category, @Param("keyword") String keyword,
                                   @Param("limit") int limit, @Param("offset") long offset);
+    /** Rank an authoritative public keyword match together with optional bounded AI candidate IDs.
+     * Selection, filters and pagination are evaluated against one current DB read.
+     * Empty aiIds is the exact same lexical path used by non-AI search. */
+    List<Goods> findPublicSearchPage(@Param("category") String category, @Param("keyword") String keyword,
+                                   @Param("maxPrice") Double maxPrice, @Param("aiIds") List<Long> aiIds,
+                                   @Param("limit") int limit, @Param("offset") long offset);
     List<Goods> findRecentByUserId(@Param("userId") Long userId, @Param("limit") int limit);
     List<Goods> findMinePage(@Param("userId") Long userId, @Param("limit") int limit, @Param("offset") long offset);
     List<Goods> findPricingCandidates(@Param("category") String category, @Param("keyword") String keyword, @Param("limit") int limit);

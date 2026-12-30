@@ -137,18 +137,39 @@ class AiControllerTest {
         assertEquals("warn", ((Map<?,?>) controller.moderate(Map.of("title","商品","description","描述")).getBody()).get("level"));
     }
 
-    @Test void searchFiltersNonPublicGoodsAndUsesBatchLookup() {
+    @Test void searchRankedUnionFiltersNonPublicAndCannotSuppressDbMatch() {
+        Goods exact = new Goods(); exact.setId(3L); exact.setStatus(Goods.STATUS_ON_SALE);
         Goods active = new Goods(); active.setId(1L); active.setStatus(Goods.STATUS_ON_SALE);
         Goods pending = new Goods(); pending.setId(2L); pending.setStatus(Goods.STATUS_PENDING);
         when(ai.searchDetailed(eq("test"), eq(36), isNull())).thenReturn(
                 new AiClient.SearchResult(List.of(Map.of("goodsId", 1L, "score", 0.9),
-                        Map.of("goodsId", 2L, "score", 0.8)), "tfidf"));
-        when(goods.findByIds(List.of(1L, 2L))).thenReturn(List.of(active, pending));
+                        Map.of("goodsId", 1L, "score", 0.8),
+                        Map.of("goodsId", 2L, "score", 0.7)), "tfidf"));
+        when(goods.findPublicSearchPage(null,"test",null,List.of(1L,2L),13,0L))
+                .thenReturn(List.of(exact,active,pending));
         Map<?, ?> result = (Map<?, ?>)controller.semanticSearch("test", null, null, 12).getBody();
         assertEquals("tfidf", result.get("embeddingMode"));
-        assertEquals(List.of(active), result.get("data"));
-        verify(goods, times(1)).findByIds(List.of(1L, 2L));
+        assertEquals("keyword", result.get("searchMode"));
+        assertEquals(List.of(exact,active), result.get("data"));
+        verify(goods, times(1)).findPublicSearchPage(null,"test",null,List.of(1L,2L),13,0L);
+        verify(goods, never()).findByIds(anyList());
         verify(goods, never()).findById(anyLong());
         assertThrows(AiClient.RequestFailure.class, () -> controller.semanticSearch("test", null, null, 50000));
     }
+
+    @Test void unavailableAiStillReturnsRankedDbPageAndValidatesUnicodeLimit() {
+        Goods item = new Goods(); item.setId(42L); item.setStatus(Goods.STATUS_ON_SALE);
+        when(ai.searchDetailed("查询",3,null)).thenReturn(new AiClient.SearchResult(List.of(),"unavailable"));
+        when(goods.findPublicSearchPage(null,"查询",null,List.of(),2,1L)).thenReturn(List.of(item));
+        Map<?,?> result = (Map<?,?>)controller.semanticSearch("查询",null,null,1,2).getBody();
+        assertEquals(List.of(item),result.get("data"));
+        assertEquals(false,result.get("semantic"));
+        assertEquals("keyword",result.get("searchMode"));
+        assertEquals(2,result.get("page"));
+        assertEquals(false,result.get("hasMore"));
+        assertEquals(400, controller.semanticSearch("😀".repeat(501),null,null,12).getStatusCode().value());
+        verify(ai).searchDetailed("查询",3,null);
+        verifyNoMoreInteractions(ai);
+    }
+
 }

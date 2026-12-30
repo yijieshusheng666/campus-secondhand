@@ -55,6 +55,66 @@
         ) p ON p.id = g.id
         ORDER BY g.id DESC, gi.id ASC
     </select>
+    <!-- Select public DB keyword matches and optional bounded AI candidates in
+         one ranked read, then paginate goods before joining their images. -->
+    <sql id="literalSearchPattern">
+        CONCAT('%', REPLACE(REPLACE(REPLACE(#{keyword}, '!', '!!'), '%', '!%'), '_', '!_'), '%')
+    </sql>
+    <sql id="literalTitleCourse">
+        (g.title LIKE <include refid="literalSearchPattern"/> ESCAPE '!'
+         OR g.course_code LIKE <include refid="literalSearchPattern"/> ESCAPE '!')
+    </sql>
+    <sql id="literalCategory">
+        (g.category LIKE <include refid="literalSearchPattern"/> ESCAPE '!')
+    </sql>
+    <sql id="literalTitleCourseExact">
+        (g.title = #{keyword} OR g.course_code = #{keyword})
+    </sql>
+    <sql id="searchAiIds">
+        <foreach collection="aiIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </sql>
+    <select id="findPublicSearchPage" resultMap="goodsWithImages">
+        <include refid="baseSelect"/>
+        INNER JOIN (
+            SELECT g.id,
+                CASE
+                    WHEN <include refid="literalTitleCourseExact"/> THEN 0
+                    WHEN <include refid="literalTitleCourse"/> THEN 1
+                    WHEN <include refid="literalCategory"/> THEN 2
+                    <if test="aiIds != null and !aiIds.isEmpty()">
+                        WHEN g.id IN <include refid="searchAiIds"/> THEN 3
+                    </if>
+                    ELSE 4
+                END AS rank_tier,
+                <choose>
+                    <when test="aiIds != null and !aiIds.isEmpty()">
+                        CASE
+                            WHEN <include refid="literalTitleCourseExact"/>
+                                 OR <include refid="literalTitleCourse"/>
+                                 OR <include refid="literalCategory"/> THEN 0
+                            ELSE FIELD(g.id, <foreach collection="aiIds" item="id" separator=",">#{id}</foreach>)
+                        END
+                    </when>
+                    <otherwise>0</otherwise>
+                </choose> AS ai_rank,
+                MATCH(g.title, g.description) AGAINST(#{keyword} IN NATURAL LANGUAGE MODE) AS text_score
+            FROM goods g
+            WHERE g.status = '在售'
+                <if test="category != null and category != ''">AND g.category = #{category}</if>
+                <if test="maxPrice != null">AND g.price &lt;= #{maxPrice}</if>
+                AND (
+                    <include refid="literalTitleCourse"/>
+                    OR <include refid="literalCategory"/>
+                    OR MATCH(g.title, g.description) AGAINST(#{keyword} IN NATURAL LANGUAGE MODE)
+                    <if test="aiIds != null and !aiIds.isEmpty()">
+                        OR g.id IN <include refid="searchAiIds"/>
+                    </if>
+                )
+            ORDER BY rank_tier ASC, ai_rank ASC, text_score DESC, g.id DESC
+            LIMIT #{limit} OFFSET #{offset}
+        ) ranked ON ranked.id = g.id
+        ORDER BY ranked.rank_tier ASC, ranked.ai_rank ASC, ranked.text_score DESC, g.id DESC, gi.id ASC
+    </select>
     <select id="findPricingCandidates" resultMap="goodsWithImages">
         <include refid="baseSelect"/>
         INNER JOIN (
