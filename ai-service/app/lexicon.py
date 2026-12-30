@@ -65,7 +65,7 @@ def normalize(text: str) -> str:
         return ""
     out = "".join(FULLWIDTH_MAP.get(ch, ch) for ch in text)
     out = re.sub(r"[\s]+", " ", out).strip()
-    out = re.sub(r"(.)\1{2,}", r"\1", out)   # 叠词压缩
+    out = re.sub(r"([\u3400-\u9fff])\1{2,}", r"\1", out)   # 叠词压缩
     return out
 
 

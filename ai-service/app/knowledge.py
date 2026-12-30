@@ -139,7 +139,7 @@ class KnowledgeBase:
         texts = [VECTOR_TEXT_TEMPLATE.format(title=entries[i]["title"], tags=" ".join(entries[i]["tags"]),
                                                content=entries[i]["content"]) for i in rows]
         bm25 = BM25Index()
-        bm25.build([{"id": i, "text": text} for i, text in zip(rows, texts)])
+        bm25.build([{"id": i, "text": f"{i} {text}"} for i, text in zip(rows, texts)])
         matrices = [np.asarray(embedder.embed_texts(texts[i:i+64]), dtype=np.float32)
                     for i in range(0, len(texts), 64)]
         vectors = np.concatenate(matrices) if matrices else np.empty((0, embedder.dim()), dtype=np.float32)

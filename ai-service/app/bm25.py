@@ -11,9 +11,11 @@
 """
 
 import math
+import re
 from collections import Counter
+from functools import lru_cache
 
-from app.lexicon import strip_noise
+from app.lexicon import ALIASES, FULLWIDTH_MAP, strip_noise
 
 # 检索时统一丢弃的高频虚词（保留否定与疑问，它们对判定拒答很重要）
 BM25_STOPWORDS = {
@@ -23,24 +25,53 @@ BM25_STOPWORDS = {
 }
 
 
-def tokenize(text: str) -> list[str]:
-    """jieba 分词 + 丢弃虚词与单字。
+# Keep product/record identifiers whole; jieba splits e.g. AB-123 into
+# AB and 123, which are not independent evidence for the exact identifier.
+_ASCII_PART = re.compile(r"([A-Za-z0-9][A-Za-z0-9_-]*)")
 
-    丢弃单字是关键：jieba 会把「退相干」切成「退 / 相干」，单字「退」就能命中
-    「退款」，实测让「量子纠缠退相干是怎么回事」以 0.6 置信度答成了退款流程。
-    中文检索里单字的噪声远大于收益，只有数字/型号这类整体有意义的短词才保留。
-    """
+
+def _is_identifier(part: str) -> bool:
+    return bool(re.search(r"[A-Za-z]", part) and re.search(r"[0-9]", part))
+
+
+def identifiers(text: str) -> set[str]:
+    normalized = "".join(FULLWIDTH_MAP.get(ch, ch) for ch in text or "")
+    return {part.lower() for part in _ASCII_PART.findall(normalized) if _is_identifier(part)}
+
+
+@lru_cache(maxsize=1)
+def _tokenizer():
+    """Respect the existing campus glossary without changing global jieba state."""
     import jieba
 
-    cleaned = strip_noise(text or "")
+    cutter = jieba.Tokenizer()
+    # These campus-specific compound nouns otherwise split into one-character
+    # particles, causing genuine entities (中区, 学号) to have no sparse evidence.
+    for word in set(ALIASES) | set(ALIASES.values()) | {"学号", "校园卡", "饭卡", "面交"}:
+        cutter.add_word(word)
+    return cutter
+
+
+def tokenize(text: str) -> list[str]:
+    """Keep genuine Chinese subject terms, canonical aliases and exact identifiers.
+
+    Function words and isolated characters are not evidence. Canonicalizing the
+    maintained alias dictionary lets a short course name and its formal name
+    support the same topic without double counting the expansion.
+    """
+    cleaned = strip_noise("".join(FULLWIDTH_MAP.get(ch, ch) for ch in text or ""))
     tokens = []
-    for token in jieba.cut(cleaned):
-        token = token.strip()
-        if not token or token in BM25_STOPWORDS:
+    for part in _ASCII_PART.split(cleaned):
+        if _is_identifier(part) and _ASCII_PART.fullmatch(part):
+            tokens.append(part.lower())
             continue
-        if len(token) == 1 and not token.isdigit():
-            continue
-        tokens.append(token.lower())
+        for token in _tokenizer().cut(part):
+            token = token.strip()
+            if not token or token in BM25_STOPWORDS:
+                continue
+            if len(token) == 1 and not token.isdigit():
+                continue
+            tokens.append(ALIASES.get(token, token).lower())
     return tokens
 
 
@@ -114,7 +145,7 @@ class BM25Index:
         if not self._doc_tokens:
             return []
         avgdl = self._len_sum / len(self._doc_tokens) or 1.0
-        query_tokens = tokenize(query)
+        query_tokens = list(dict.fromkeys(tokenize(query)))
         results = []
 
         for doc_id, tokens in self._doc_tokens.items():

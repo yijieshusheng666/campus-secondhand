@@ -9,7 +9,7 @@
 from dataclasses import dataclass, field
 
 from app import lexicon
-from app.bm25 import BM25Index, tokenize
+from app.bm25 import BM25Index, identifiers, tokenize
 from app.config import settings
 from app.embedding import embedder
 
@@ -50,30 +50,42 @@ def _is_followup(question: str) -> bool:
     return any(word in question for word in FOLLOWUP_WORDS)
 
 
-# Relative rank is not independent evidence. Words such as “规范” or “流程”
-# describe the *kind of answer* requested, not the unknown subject itself.
-# Ignore them as topic anchors whenever the query also names a subject.
-_GENERIC_QUERY_TERMS = {"规则", "规范", "要求", "方法", "流程", "步骤", "说明", "问题", "情况", "内容", "意义", "意思"}
+# Request framing and the broad marketplace scope describe *where* or
+# *what form* of answer is wanted, not which subject the answer must cover.
+# Neither frequency nor a sole BM25 hit makes these sufficient topic evidence.
+_FRAME_TERMS = {
+    "规则", "规范", "要求", "方法", "流程", "步骤", "说明", "问题", "情况",
+    "内容", "意义", "意思", "知识", "校园", "校内", "平台", "系统", "网站",
+    "商品", "物品", "东西", "二手", "二手交易", "交易", "交易规则", "操作",
+    "一般", "是否", "需要", "哪些", "怎样", "申请", "怎么弄", "还要", "还有",
+    "别的", "别人", "能否", "请问", "建议", "参考", "有关", "相关", "一下", "比较",
+}
+# "闲置" conveys something useful by itself (闲置物品清单), but need not
+# be repeated by a document explaining the more specific action "发布闲置".
+_SCOPE_QUALIFIERS = {"闲置"}
 
 
-def lexical_support(query: str, hits: list[str]) -> tuple[bool, float]:
-    """TF-IDF requires genuine topic coverage, measured for one actual query variant.
+def topic_terms(query: str) -> set[str]:
+    terms = set(tokenize(query)) - _FRAME_TERMS
+    return (terms - _SCOPE_QUALIFIERS) or terms
 
-    Distinct query terms matter: repetition cannot inflate evidence. An explicit
-    short topic can be grounded by one matching term, while long questions need
-    support for at least a third of their non-generic terms. A sole generic term
-    cannot ground an otherwise unknown subject. This gate does not apply to the
-    true embedding mode's separately calibrated absolute cosine confidence.
+
+def lexical_support(query: str, hits: list[str], idf=None) -> tuple[bool, float]:
+    """Require a majority of the query's *informative* lexical evidence.
+
+    IDF from the current catalog measures discrimination. An absent term still
+    has its full corpus-unseen IDF; simply dropping unseen words would recreate
+    the bug where generic overlap substitutes for an unknown subject. Distinct
+    terms prevent repetition and aliases from inflating coverage. One explicit
+    matching topic can fully support a short question; empty topic sets cannot.
     """
-    terms = set(tokenize(query))
-    matched = set(hits)
-    subject = terms - _GENERIC_QUERY_TERMS
-    relevant = subject or terms
+    relevant = topic_terms(query)
     if not relevant:
         return False, 0.0
-    count = len(relevant & matched)
-    coverage = count / len(relevant)
-    return count > 0 and count * 3 >= len(relevant), coverage
+    matched = relevant & set(hits)
+    weight = (lambda term: max(0.5, idf(term))) if idf else (lambda _term: 1.0)
+    coverage = sum(weight(term) for term in matched) / sum(weight(term) for term in relevant)
+    return bool(matched) and coverage >= 0.5, coverage
 
 
 @dataclass
@@ -113,6 +125,11 @@ class HybridRetriever:
         self.bm25 = bm25
         self.entries = entries            # {id: {title, content, source, shard, tags, updated}}
         self.vec_search = vec_search      # callable(query: str, top_k: int, min_score: float) -> [{id, score}]
+        self.identifiers = {
+            doc_id: identifiers(" ".join([doc_id, entry.get("title", ""),
+                                          *entry.get("tags", []), entry.get("content", "")]))
+            for doc_id, entry in entries.items()
+        }
 
     # ---- 主流程 ----
 
@@ -139,7 +156,14 @@ class HybridRetriever:
         # 「那大英呢」「它多少钱」这类追问单独拿去检索必然召回不到，
         # 必须把上一轮的话题词并进来。放在第 2 位是为了不被下面的 [:3] 截掉。
         queries = list(prep["variants"])
-        if prep["context_terms"] and _is_followup(prep["normalized"]):
+        current_queries = set(queries)
+        has_current_topic = any(topic_terms(query) for query in current_queries)
+        # Preserve exact identifiers from the original question even if a query
+        # variant/corpus tokenization would split them.
+        required_ids = identifiers(raw_question)
+        if (prep["context_terms"] and _is_followup(prep["normalized"])
+                and (has_current_topic or any(word in raw_question for word in FOLLOWUP_WORDS)
+                     or "多少钱" in raw_question)):
             followup = f"{queries[0]} {' '.join(prep['context_terms'][-2:])}".strip()
             if followup not in queries:
                 queries.insert(1, followup)
@@ -148,7 +172,7 @@ class HybridRetriever:
         if not queries:
             return [], trace
 
-        candidates = self._dual_channel(queries, allowed, trace)
+        candidates = self._dual_channel(queries, allowed, trace, current_queries, has_current_topic, required_ids)
 
         # 兜底：分片受限时若一条都召回不到，放开全量再找一次。
         # 少了这层，「校园卡可以卖吗」会因为「禁售」意图只放行 rules/faq 分片、而答案
@@ -159,7 +183,7 @@ class HybridRetriever:
         # 门槛用 refuse_threshold —— 它就是本项目对「算不算找到了答案」的定义。
         if not candidates and allowed is not None:
             probe: dict = {}
-            widened = self._dual_channel(queries, None, probe)
+            widened = self._dual_channel(queries, None, probe, current_queries, has_current_topic, required_ids)
             if widened and max(h.confidence for h in widened) >= settings.refuse_threshold:
                 trace["shard_fallback"] = True
                 trace.update(probe)   # 仅采纳时才把放开检索的链路写回 trace
@@ -184,7 +208,8 @@ class HybridRetriever:
         return candidates[:top_k], trace
 
     def _dual_channel(self, queries: list[str], allowed: set[str] | None,
-                      trace: dict) -> list[Hit]:
+                      trace: dict, current_queries: set[str], has_current_topic: bool,
+                      required_ids: set[str]) -> list[Hit]:
         """两路召回（BM25 稀疏 + 向量稠密）→ RRF 融合 → 组装候选。
 
         allowed 为 None 表示不限分片；否则两路都只在给定 id 集合内取，用于意图/季节
@@ -195,16 +220,42 @@ class HybridRetriever:
         support_by_id: dict[str, float] = {}
         unsupported_ids: set[str] = set()
         use_vector_ramp = embedder.mode() == "vector"
+        # First establish support from the current turn. History can help
+        # rank or resolve an omitted subject; an explicitly new subject cannot
+        # be replaced by strong matches belonging only to the previous turn.
+        sparse = {}
+        current_support: dict[str, float] = {}
         for query in queries:
+            sparse[query] = []
             for item in self.bm25.search(query, top_k=settings.bm25_top_k, allowed_ids=allowed):
-                supported, coverage = lexical_support(query, item["hits"])
-                if not use_vector_ramp and not supported:
-                    unsupported_ids.add(item["id"])
+                doc_id = item["id"]
+                supported, coverage = lexical_support(query, item["hits"], self.bm25.idf)
+                if not required_ids.issubset(self.identifiers.get(doc_id, set())):
+                    unsupported_ids.add(doc_id)
                     continue
-                support_by_id[item["id"]] = max(support_by_id.get(item["id"], 0.0), coverage)
-                prev = bm25_pool.get(item["id"])
+                if not supported:
+                    unsupported_ids.add(doc_id)
+                    continue
+                sparse[query].append((item, coverage))
+                if query in current_queries:
+                    current_support[doc_id] = max(current_support.get(doc_id, 0.0), coverage)
+
+        supported_variants: dict[str, set[str]] = {}
+        for query, items in sparse.items():
+            for item, coverage in items:
+                doc_id = item["id"]
+                if query not in current_queries and has_current_topic and doc_id not in current_support:
+                    unsupported_ids.add(doc_id)
+                    continue
+                # With an explicit current topic, its own evidence places the
+                # upper bound on confidence, regardless of prior-turn overlap.
+                if has_current_topic:
+                    coverage = min(coverage, current_support.get(doc_id, 0.0))
+                support_by_id[doc_id] = max(support_by_id.get(doc_id, 0.0), coverage)
+                supported_variants.setdefault(doc_id, set()).add(query)
+                prev = bm25_pool.get(doc_id)
                 if prev is None or item["score"] > prev["score"]:
-                    bm25_pool[item["id"]] = item
+                    bm25_pool[doc_id] = item
         bm25_ranked = sorted(bm25_pool.items(), key=lambda kv: -kv[1]["score"])
         trace["bm25_top"] = [(doc_id, item["score"]) for doc_id, item in bm25_ranked[:5]]
         trace["insufficient_topic_evidence"] = sorted(unsupported_ids - bm25_pool.keys())[:20]
@@ -217,10 +268,17 @@ class HybridRetriever:
                 doc_id = str(item["id"])
                 if allowed is not None and doc_id not in allowed:
                     continue
-                if not use_vector_ramp and doc_id not in bm25_pool:
-                    # A hash-bucket coincidence, or one generic keyword within an
-                    # unrelated subject, must not influence rank normalization.
+                if not required_ids.issubset(self.identifiers.get(doc_id, set())):
                     continue
+                if not use_vector_ramp and query not in supported_variants.get(doc_id, set()):
+                    # A hash collision or an unsupported query variant cannot
+                    # provide synthetic evidence for this document.
+                    continue
+                if use_vector_ramp:
+                    if query in current_queries and not has_current_topic:
+                        continue  # generic scope alone needs clarification
+                    if query not in current_queries and has_current_topic and doc_id not in current_support:
+                        continue  # no semantic score borrowed from an unrelated turn
                 vec_pool[doc_id] = max(vec_pool.get(doc_id, 0.0), float(item["score"]))
         vec_ranked = sorted(vec_pool.items(), key=lambda kv: -kv[1])
         trace["vec_top"] = vec_ranked[:5]
@@ -241,18 +299,11 @@ class HybridRetriever:
         bm25_rank_map = {doc_id: i + 1 for i, (doc_id, _) in enumerate(bm25_ranked)}
         vec_rank_map = {doc_id: i + 1 for i, (doc_id, _) in enumerate(vec_ranked)}
 
-        # 绝对可信度：最高向量分太低时，"相对排第一"并不代表真的像。
-        # 只做相对归一会把噪声放大：实测「帮我订一张去北京的机票」向量分仅 0.09，
-        # 归一后变 1.0，置信度 0.4 越过拒答阈值，答成了饭卡能不能交易。
-        abs_factor = 1.0 if best_vec <= 0 else min(
-            1.0, best_vec / max(settings.vec_confidence_ref, 1e-6))
-        abs_factor = max(abs_factor, 0.15)   # 再低也留一线，避免误杀真实命中
-        trace["absFactor"] = round(abs_factor, 4)
-
-        # 置信度算法随向量模式切换：词袋用「相对归一 × 绝对刹车」（已按 0.20 阈值标定），
-        # 向量用绝对余弦斜坡（词袋的相对归一在向量模式下会饱和失效）
-        trace["confidenceMode"] = "vector-ramp" if use_vector_ramp else "relative"
-
+        # Ranking and admissibility are separate: the hash mode uses
+        # corpus-IDF topic coverage as an absolute ceiling, and corroborates
+        # weaker lexical coverage with this candidate's own absolute cosine.
+        # No position in a list can manufacture missing subject evidence.
+        trace["confidenceMode"] = "vector-ramp" if use_vector_ramp else "topic-bounded"
         for doc_id, rrf in fused.items():
             entry = self.entries.get(doc_id)
             if entry is None:
@@ -277,7 +328,11 @@ class HybridRetriever:
                 # 向量模式：用绝对余弦算置信度（见 vector_confidence 的说明）
                 confidence = vector_confidence(vec_score, bm25_score)
             else:
-                confidence = round(raw_confidence * abs_factor, 4)
+                coverage = support_by_id[doc_id]
+                absolute_vector = min(1.0, max(0.0, vec_score) / max(settings.vec_confidence_ref, 1e-6))
+                # A strong exact topical match is itself evidence even if the
+                # long document has low hash cosine for a one-word query.
+                confidence = round(min(coverage, raw_confidence * max(coverage, absolute_vector)), 4)
 
             hit = Hit(
                 id=doc_id,
