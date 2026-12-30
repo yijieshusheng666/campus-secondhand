@@ -108,8 +108,8 @@ async function toggleEnabled(row) {
   const next = !row.enabled
   try {
     await ElMessageBox.confirm(
-      next ? `确定启用「${row.username}」的账号吗？`
-        : `禁用后「${row.username}」将无法登录，已登录状态也会立即失效。确定禁用吗？`,
+      next ? `确定启用「${row.username}」的账号吗？审核通过且仍有库存的商品将恢复交易资格。`
+        : `禁用后「${row.username}」无法登录或接受新交易，未付款预订不可付款并将自动释放；已付款订单的退款和仲裁权益仍保留。确定禁用吗？`,
       next ? '启用账号' : '禁用账号', { type: 'warning' })
   } catch { return }
   try {
