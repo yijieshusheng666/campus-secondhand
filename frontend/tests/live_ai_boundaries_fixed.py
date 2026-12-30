@@ -90,7 +90,11 @@ def main():
         clear(panel)
         with page.expect_response(lambda r:r.url.endswith('/api/ai/chat/stream')) as response:
             msg=start(panel,'怎么发布闲置')
-        response.value.finished()  # upstream complete; typewriter may still have a queue
+        # The client cancels its reader after the terminal event. Chromium may
+        # not emit requestFinished for that intentional cancellation. The mode
+        # tag is set by handleEvent(done), so it directly proves done was read
+        # while the typewriter UI is still receiving/rendering buffered text.
+        expect(msg.locator('.mode-tag')).to_have_text('资料摘录',timeout=15000)
         stop=panel.get_by_role('button',name='停止',exact=True); expect(stop).to_be_visible(timeout=3000); stop.click()
         expect(panel.get_by_role('button',name='发送',exact=True)).to_be_visible(timeout=1000); expect(msg).to_contain_text('已停止'); expect(msg.locator('.knowledge-source')).to_have_count(0); frozen=msg.inner_text(); page.wait_for_timeout(500); assert msg.inner_text()==frozen
         msg=complete(panel,'怎么退款'); expect(msg).to_contain_text('仅模拟交易状态')
