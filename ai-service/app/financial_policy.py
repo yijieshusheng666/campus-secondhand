@@ -24,14 +24,19 @@ FINANCE_TERMS = (
     "资金", "收款", "货款", "手续费", "费用", "收费", "收钱", "付钱", "交钱", "要钱",
     "抽成", "佣金", "押金", "保证金", "定金", "结算", "余额", "现金", "扣款", "费率",
     "交易费", "成交费", "发布费", "上架费", "银行卡", "支付宝", "退钱", "打钱",
-    "资金转移", "钱款", "钱是直接", "分账", "withdraw", "payout", "cashout",
+    "资金转移", "钱款", "钱是直接", "分账", "交费", "缴费", "付费", "扣费", "扣钱",
+    "取款", "取钱", "钱取出来", "把钱取", "取出钱", "领款", "领钱", "微信零钱", "微信钱包",
+    "平台给我多少钱", "withdraw", "payout", "cashout",
     "escrow", "payment", "refund", "banktransfer", "commission", "transactionfee",
 )
 # The answer to capability/fee questions is fixed by application behavior; no
 # model and no KB editor can promise a withdrawal facility or a fee schedule.
 CAPABILITY_TERMS = (
     "提现", "到账", "手续费", "费用", "收费", "抽成", "佣金", "费率",
-    "交易费", "成交费", "发布费", "上架费", "银行卡", "支付宝", "withdraw", "payout",
+    "交易费", "成交费", "发布费", "上架费", "银行卡", "支付宝", "交费", "缴费", "付费",
+    "扣费", "扣钱", "交钱", "收钱", "付钱", "要钱", "取款", "取钱", "钱取出来",
+    "把钱取", "取出钱", "领款", "领钱", "微信零钱", "微信钱包", "平台给我多少钱",
+    "withdraw", "payout",
     "cashout", "commission", "transactionfee",
 )
 _REVIEWED = json.loads(Path(__file__).with_name("financial_evidence.json").read_text(encoding="utf-8"))

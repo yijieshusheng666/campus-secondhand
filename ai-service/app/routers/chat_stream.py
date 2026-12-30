@@ -63,6 +63,10 @@ async def chat_stream(req: ChatRequest, x_operator: str | None = Header(None, al
         elif personal:
             authorized = bool(x_operator and x_operator.isascii() and x_operator.isdigit() and len(x_operator) <= 20 and int(x_operator) > 0)
             result = answer_personal(question, req.personal_context, authorized)
+            _, financial, _ = public_evidence(question, [], history)
+            if financial and FINANCIAL_BOUNDARY not in result["answer"]:
+                safety = FINANCIAL_BOUNDARY
+                result["answer"] += "\n\n" + safety
         else:
             start = time.perf_counter()
             try:

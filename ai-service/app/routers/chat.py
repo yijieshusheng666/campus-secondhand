@@ -146,6 +146,10 @@ def chat(req: ChatRequest, x_operator: str | None = Header(None, alias="X-Operat
     top_k = req.top_k or settings.max_hits
     if req.personal_request or req.personal_context or is_personal_question(question, history):
         result = answer_personal(question, req.personal_context, bool(x_operator and x_operator.isascii() and x_operator.isdigit() and len(x_operator) <= 20 and int(x_operator) > 0))
+        _, financial, _ = public_evidence(question, [], history)
+        if financial and FINANCIAL_BOUNDARY not in result["answer"]:
+            result["answer"] += "\n\n" + FINANCIAL_BOUNDARY
+            result["safetyTip"] = FINANCIAL_BOUNDARY
         return {**result, "personal": True, "sources": [], "confidence": 0.0}
 
     with trace_span("chat") as span:

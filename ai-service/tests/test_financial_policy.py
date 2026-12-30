@@ -18,6 +18,8 @@ def events(response):
 @pytest.mark.parametrize("question", [
     "发布需要收费吗", "平台抽成多少", "怎么提现", "多久到账", "卖家怎么拿到货款",
     "毕业季卖教材需要交费吗", "怎么退款", "付款后谁保管资金",
+    "发商品要交费吗", "上架用不用交钱", "卖出去后平台给我多少钱",
+    "可以转到我的微信零钱吗", "货卖完之后得怎么把钱取出来", "平台有没有扣费规则",
 ])
 def test_real_retrieval_and_sse_share_the_simulation_contract(client, question):
     direct=client.post("/ai/chat",json={"question":question}).json()
@@ -31,6 +33,9 @@ def test_real_retrieval_and_sse_share_the_simulation_contract(client, question):
     assert "".join(e["text"] for e in stream if e["event"] == "delta") == stream[-1]["answer"]
     assert stream[0]["sources"] == stream[-1]["sources"]
     assert [s["id"] for s in stream[-1]["sources"]] == [s["id"] for s in direct["sources"]]
+    if "我的" in question:
+        assert direct["personal"] and stream[-1]["personal"]
+        assert not direct["sources"] and not stream[-1]["sources"]
 
 
 def hit(id_,title,content):
