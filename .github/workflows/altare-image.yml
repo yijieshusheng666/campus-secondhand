@@ -1,0 +1,51 @@
+name: Altare image validation
+on:
+  push:
+    branches: ['deploy/altare-validation']
+  workflow_dispatch:
+    inputs:
+      publish_private_image:
+        description: 'Publish to a verified private (or confirmed new, private-by-default) GHCR package'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit configuration tests
+        run: python3 -B -m unittest discover -s deploy/altare -p 'test_runtime.py' -v
+      - name: Build linux-amd64 image
+        run: docker build --platform linux/amd64 -f deploy/altare/Dockerfile -t campus-altare:ci .
+      - name: Isolated MySQL 8.4 and secure ingress smoke
+        run: bash deploy/altare/smoke.sh campus-altare:ci
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_private_image
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and validate exact image to publish
+        run: |
+          docker build --platform linux/amd64 -f deploy/altare/Dockerfile -t campus-altare:ci .
+          bash deploy/altare/smoke.sh campus-altare:ci
+      - name: Publish explicitly selected private image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${OWNER,,}/campus-secondhand-altare:$SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$OWNER" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker tag campus-altare:ci "$image"
+          docker push "$image"
