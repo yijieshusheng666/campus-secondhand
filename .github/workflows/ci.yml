@@ -313,6 +313,21 @@ jobs:
           python frontend/tests/admin_identity_live.py
           python frontend/tests/address_keyboard_live.py
           python frontend/tests/message_recipient_live.py
+      - name: Start fresh topic-evidence regression stack
+        run: |
+          # The relevance lifecycle compares true searches before and after KB deletion.
+          # Keep its normal request budget independent of the earlier browser groups.
+          docker compose down --volumes --remove-orphans
+          docker compose up --wait --wait-timeout 300
+          curl -fsS http://127.0.0.1:8091/healthz
+      - name: Genuine KB topic relevance and citation regression
+        env:
+          PLAYWRIGHT_BROWSER_CHANNEL: ""
+          CAMPUS_TEST_ISOLATED: "1"
+          CAMPUS_BASE: http://127.0.0.1:8091
+          WEB_ADMIN_STUID: ciadmin
+          WEB_ADMIN_PASSWORD: CiTestOnly2026Strong!
+        run: python frontend/tests/live_ai_topic_relevance.py
       - name: Logs on failure
         if: failure()
         run: PUBLIC_ORIGIN=https://localhost:18443 TLS_HOST_BIND=127.0.0.1 TLS_HOST_PORT=18443 docker compose -f docker-compose.yml -f docker-compose.tls.yml logs --no-color --tail=100
