@@ -12,6 +12,7 @@ import { formatTime } from '../utils/format'
 import { useAddressBook } from '../composables/useAddressBook'
 import { isRouteId } from '../utils/sessionPolicy'
 import { goodsImageUrls, purchaseIntent } from '../utils/goodsIntent'
+import { aiSearchAvailable, noteAiSearchRateLimit } from '../utils/aiSearchBackoff'
 
 const route = useRoute()
 const router = useRouter()
@@ -93,6 +94,10 @@ async function doSearch() {
   const sequence = ++searchSequence
   searchMode.value = ''
   if (!kw) return loadGoods(sequence)
+  if (!aiSearchAvailable()) {
+    searchMode.value = 'keyword'
+    return loadGoods(sequence)
+  }
   loading.value = true
   try {
     const params = { keyword: kw, topK: 12 }
@@ -106,7 +111,11 @@ async function doSearch() {
       loading.value = false
       return
     }
-  } catch { /* Bounded local keyword search, never label it as semantic. */ }
+  } catch (error) {
+    // Only a real server 429 enables cooldown. During it, search still uses the
+    // local keyword endpoint; neither unavailable AI nor keyword fallback is advertised as semantic.
+    if (error.response?.status === 429) noteAiSearchRateLimit(error.response.headers?.['retry-after'])
+  }
   if (sequence !== searchSequence) return
   searchMode.value = 'keyword'
   await loadGoods(sequence)

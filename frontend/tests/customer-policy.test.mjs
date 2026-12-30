@@ -83,3 +83,20 @@ test('fallback immediately handles absent source, repeated failures, successful 
   el.dispatchEvent(new Event('error'))
   assert.equal(el.src, '/good.png')
 })
+
+import { aiSearchAvailable, noteAiSearchRateLimit, retryAfterMs } from '../src/utils/aiSearchBackoff.js'
+
+test('AI search cooldown honours delta-seconds and HTTP date without shortening an active cooldown', () => {
+  const now = Date.UTC(2026, 11, 30, 10, 0)
+  assert.equal(retryAfterMs(undefined, now), 60_000)
+  assert.equal(retryAfterMs('1', now), 60_000)
+  assert.equal(retryAfterMs('120', now), 120_000)
+  assert.equal(retryAfterMs(new Date(now + 150_000).toUTCString(), now), 150_000)
+  assert.equal(retryAfterMs(new Date(now - 1000).toUTCString(), now), 60_000)
+  assert.ok(aiSearchAvailable(now))
+  noteAiSearchRateLimit('120', now)
+  assert.ok(!aiSearchAvailable(now + 119_999))
+  noteAiSearchRateLimit('1', now + 1000)
+  assert.ok(!aiSearchAvailable(now + 119_999))
+  assert.ok(aiSearchAvailable(now + 120_000))
+})

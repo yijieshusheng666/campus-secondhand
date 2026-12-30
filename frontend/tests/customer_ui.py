@@ -24,6 +24,7 @@ def png(rgb):
 
 PHOTOS = {'/test-photo/a.png': png([180, 120, 40]), '/test-photo/b.png': png([80, 140, 220])}
 ORDERS = []
+AI_SEARCH_CALLS = []
 UPLOADS = []
 WANTED = [
     {'id': 1, 'userId': 1, 'userName': '同学甲', 'title': '只接受赠送', 'category': '不限', 'maxPrice': 0, 'status': '进行中'},
@@ -48,9 +49,15 @@ class CustomerHandler(Handler):
             return self.reply(b'Missing', 404, kind='text/plain')
         if path == '/api/categories':
             return self.reply([{'name': '数码电子', 'emoji': '📱'}, {'name': '图书资料', 'emoji': '📚'}])
+        if path == '/api/ai/search':
+            AI_SEARCH_CALLS.append(parsed.query)
+            return self.reply({'success': False, 'message': 'Too many requests'}, 429)
         if path == '/api/goods':
-            category = parse_qs(parsed.query).get('category', [None])[0]
-            return self.reply([g for g in GOODS if not category or g['category'] == category])
+            params = parse_qs(parsed.query)
+            category = params.get('category', [None])[0]
+            keyword = params.get('keyword', [None])[0]
+            return self.reply([g for g in GOODS if (not category or g['category'] == category)
+                               and (not keyword or keyword in g['title'])])
         if path.startswith('/api/goods/') and path.rsplit('/', 1)[1].isdigit():
             goods = next((g for g in GOODS if str(g['id']) == path.rsplit('/', 1)[1]), None)
             return self.reply(goods or {'success': False}, 200 if goods else 404)
@@ -144,6 +151,22 @@ def main():
             detail.get_by_role('button', name='关闭', exact=True).click()
             expect(detail).not_to_be_visible()
             print('PASS keyboard controls, all gallery images, zero/broken image placeholders')
+
+            search = page.get_by_placeholder('搜校园好物', exact=False)
+            search.fill('两图')
+            search.press('Enter')
+            expect(page.locator('.sm-tag')).to_contain_text('关键词匹配')
+            expect(card).to_be_visible()
+            search.fill('无图')
+            search.press('Enter')
+            expect(page.locator('.goods-card').filter(has_text='无图宝贝')).to_be_visible()
+            expect(card).to_have_count(0)
+            assert len(AI_SEARCH_CALLS) == 1
+            expect(page.locator('.sm-tag')).to_contain_text('关键词匹配')
+            search.fill('')
+            search.press('Enter')
+            expect(card).to_be_visible()
+            print('PASS one AI 429 enters cooldown, subsequent search remains keyword-only')
 
             card.get_by_role('button', name='我想要').click()
             expect(page.get_by_role('button', name='登录', exact=True)).to_be_visible()
