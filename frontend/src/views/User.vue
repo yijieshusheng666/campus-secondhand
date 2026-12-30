@@ -109,7 +109,7 @@ async function withdrawVerification() {
   confirmingWithdrawal.value = true
   try {
     await ElMessageBox.confirm(
-      '撤回后取消当前身份认证标识，清除当前实名姓名和核验证据编号；历史审核结果与历史证据按运营留存政策保存并到期清理。登录学号、账号与交易记录不删除。确定撤回吗？',
+      '撤回后取消当前身份认证标识，清除当前实名姓名和核验证据编号；历史审核结果与历史证据按运营留存政策保存，已配置留存期限的证据到期清理。登录学号、账号与交易记录不删除。确定撤回吗？',
       '撤回身份核验', { type: 'warning', confirmButtonText: '确认撤回', cancelButtonText: '保留认证' }
     )
   } catch { return }
