@@ -8,3 +8,5 @@
 - 客户端专项浏览器回归：构建 dist 后运行 python tests/customer_ui.py（复用上述 Chromium 环境，以独立临时 mock API 和合成图片验证）。覆盖键盘分类/商品详情、全图浏览与重复裂图/无图占位、登录后恢复指定商品购买/联系但不自动创建订单、明确模拟付款/创建待付款订单、0 元预算与不限、中文确认与取消，以及批量图片选择、类型/数量校验与六图 multipart 提交、375px 基础布局。真实订单、人工审核、持久化图片仍需部署实际后端后复测。
 - 身份/地址真实栈回归：在独立本机测试实例启动后设置 CAMPUS_E2E_URL（仅回环地址）、CAMPUS_E2E_ADMIN_STUID、CAMPUS_E2E_ADMIN_PASSWORD（仅合成测试管理员），执行 python tests/browser_identity_live.py --isolated-test。脚本实际注册一名随机合成学生，通过 Chromium 完成申请、人工通过/驳回、历史读取、本人撤回与临时地址操作，并验证普通角色无权读取历史。只允许可丢弃的测试库，测试后保留该合成账号及历史审核记录，勿对生产库运行。
 - 身份状态读写与撤回回归涵盖待审核、已通过、已驳回三类状态；不因审核完成丢失管理员显式审计入口。地址暂存不写入浏览器持久存储或地址 API，刷新后清除，且验证命令式默认确认按钮为中文。
+
+- 真实隔离栈客户专项（仅可在可丢弃的本地测试数据库运行）：先启动已构建的前端、真实 Java/MySQL/AI 服务和专用测试管理员，显式设置 `CAMPUS_TEST_ISOLATED=1`、`CAMPUS_BASE=http://127.0.0.1:<测试端口>`、`WEB_ADMIN_STUID`、`WEB_ADMIN_PASSWORD`，运行 `python tests/customer_live.py`（需要 Python Playwright 和 Chrome）。可设置 `CAMPUS_TEST_ARTIFACTS` 保存测试结果及截图；默认写入临时目录。该脚本创建随机合成买卖双方账号、真实审核商品、求购和一个未付款订单，不付款或调用付费服务；最后一个 429 场景仅故障注入一条 AI 响应，不实际耗尽共享限额，随后验证真实关键词接口。勿指向真实业务数据库。
