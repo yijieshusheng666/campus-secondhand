@@ -150,7 +150,7 @@ function openEdit(row) {
  *  刻意不自动生成正文 —— 编出来的话进知识库会污染检索，比没有更糟。 */
 function draftFromMiss(m) {
   openCreate({ title: m.question })
-  ElMessage.info('已把问题填进标题，正文请手动补充；只写确定的平台规则')
+  ElMessage.info('已把未命中主题填入标题，请改为具体问题并手动补充确定的平台规则')
 }
 
 function handlePreviewEdit() {
@@ -255,12 +255,12 @@ onMounted(refreshAll)
             <el-badge v-if="misses.length" :value="misses.length" class="tab-badge" />
           </template>
           <div class="bar">
-            <span class="bar-hint">用户问过但知识库里没有的问题。点「补录」直接进新增表单。</span>
+            <span class="bar-hint">未命中事件仅按匿名主题记录，不保存原始提问。点「补录」按主题建立草稿。</span>
             <a :href="MISSES_CSV" target="_blank" class="link">导出 CSV</a>
           </div>
-          <el-table :data="misses" size="small" empty-text="暂无未命中问题，说明目前答得上来的都答上来了">
+          <el-table :data="misses" size="small" empty-text="暂无未命中记录">
             <el-table-column prop="at" label="时间" width="160" />
-            <el-table-column prop="question" label="未命中问题" min-width="260" />
+            <el-table-column prop="question" label="未命中主题" min-width="260" />
             <el-table-column prop="confidence" label="最高置信度" width="110">
               <template #default="{ row }">{{ row.confidence?.toFixed?.(3) ?? '—' }}</template>
             </el-table-column>
@@ -276,7 +276,7 @@ onMounted(refreshAll)
         <el-tab-pane label="高频问题" name="top">
           <el-table :data="topQuestions" size="small" empty-text="暂无数据">
             <el-table-column type="index" label="#" width="50" />
-            <el-table-column prop="question" label="问题" min-width="260" />
+            <el-table-column prop="question" label="主题" min-width="260" />
             <el-table-column prop="count" label="次数" width="80" />
             <el-table-column label="占比" width="160">
               <template #default="{ row }">

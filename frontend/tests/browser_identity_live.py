@@ -309,21 +309,32 @@ def main():
     def miss_draft_flow(page, asker):
         summary = browser_api(page, "GET", "/api/ai/ops/stats/summary")
         assert summary["status"] == 200 and summary["data"]["data"]["llmMode"] == "extractive", "requires local extractive-only test fixture"
-        question = "量子蜂巢幽灵超导矿石ZXQ" + name + "的制造规范是什么"
+        question = "量子蜂巢幽灵超导矿石ZXQBAbd9655125的制造规范是什么"
+        topic = "其他问题"
+        before = browser_api(page, "GET", "/api/ai/ops/stats/misses?limit=200")
+        assert before["status"] == 200
+        previous = sum(x["question"] == topic for x in before["data"]["data"])
         answer = browser_api(asker, "POST", "/api/ai/chat", {"question": question, "history": []})
         assert answer["status"] == 200 and answer["data"].get("refused") is True, "synthetic unknown question did not produce a real refusal"
-        misses = browser_api(page, "GET", "/api/ai/ops/stats/misses?limit=50")
-        assert misses["status"] == 200 and any(x["question"] == question for x in misses["data"]["data"]), "actual refusal missing from operations data"
+        after_summary = browser_api(page, "GET", "/api/ai/ops/stats/summary")
+        assert after_summary["status"] == 200 and after_summary["data"]["data"]["refused"] >= summary["data"]["data"]["refused"] + 1
+        misses = browser_api(page, "GET", "/api/ai/ops/stats/misses?limit=200")
+        rows = misses["data"]["data"]
+        # Operations telemetry intentionally retains privacy-safe topic buckets,
+        # never the original question. On a fresh isolated stack the bucket grows.
+        assert misses["status"] == 200 and sum(x["question"] == topic for x in rows) > previous
+        assert all(question not in x["question"] for x in rows)
         navigate(page, "/admin/kb")
         page.get_by_role("tab", name=re.compile("知识盲区")).click()
-        row = page.locator(".el-table__body-wrapper tbody tr:visible").filter(has_text=question).first
+        row = page.locator(".el-table__body-wrapper tbody tr:visible").filter(has_text=topic).first
         expect(row).to_be_visible(timeout=15000)
         button(row, "补录").click()
         d = dialog(page)
-        expect(d.get_by_placeholder("标题：用户会怎么问，就怎么写")).to_have_value(question)
+        expect(d.get_by_placeholder("标题：用户会怎么问，就怎么写")).to_have_value(topic)
         expect(d.locator("textarea")).to_have_value("")
+        assert question not in d.inner_text()
         button(d, "取消").click()
-        passed("actual local refusal recorded as miss; Web draft prefilled title without fabricating content")
+        passed("actual local refusal recorded only as privacy-safe topic; Web draft prefilled topic without fabricating content")
 
     with sync_playwright() as p:
         channel = os.environ.get("PLAYWRIGHT_BROWSER_CHANNEL", "chrome")
