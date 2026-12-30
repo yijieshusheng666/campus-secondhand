@@ -9,6 +9,8 @@ python tests/browser_identity_live.py --isolated-test
 
 Creates one synthetic student, submits/approves/rejects/withdraws identity
 through Chromium, and leaves only the synthetic account and retained history.
+Optional --address-only runs the same address flow with the disposable admin,
+without registering or changing any account or identity.
 No live credentials, school authority, financial operations or network mocks.
 """
 import os
@@ -20,6 +22,7 @@ from playwright.sync_api import sync_playwright, expect
 
 
 def main():
+    address_only = "--address-only" in sys.argv
     if "--isolated-test" not in sys.argv:
         raise SystemExit("explicit --isolated-test required")
     base = os.environ["CAMPUS_E2E_URL"].rstrip("/")
@@ -30,7 +33,7 @@ def main():
     name = "WEBA" + uuid.uuid4().hex[:12]
     password = "Synthetic9" + secrets.token_hex(12)
     real_name = "测试甲乙"
-    print("Synthetic fixture:", name, flush=True)
+    print("Synthetic fixture:", name if not address_only else "address marker only, no registration", flush=True)
     errors = []
     http_failures = []
     results = []
@@ -148,6 +151,52 @@ def main():
         badge(page, "未实名")
         expect(button(page, "撤回身份核验")).to_have_count(0)
 
+    def address_flow(student):
+        button(student, "临时收货地址").click()
+        student_dialog = dialog(student)
+        expect(student_dialog.get_by_text("仅在当前标签页暂存", exact=True)).to_be_visible()
+        expect(student_dialog.get_by_text("不会保存为账号地址", exact=False)).to_be_visible()
+        address = "隔离测试地址" + name
+        address_posts = []
+        other_mutations = []
+        def address_request(r):
+            p = urlparse(r.url)
+            if p.netloc != parsed.netloc or p.scheme != parsed.scheme or not p.path.startswith("/api/"):
+                return
+            if r.method in ("POST", "PUT", "PATCH", "DELETE"):
+                # Only relevant same-origin address mutations or the exact
+                # synthetic address marker in a request constitute an address write.
+                payload_has_address = name in (r.post_data or "")
+                if "address" in p.path.lower() or payload_has_address:
+                    address_posts.append((r.method, p.path))
+                else:
+                    other_mutations.append((r.method, p.path))
+        student.on("request", address_request)
+        student_dialog.get_by_placeholder("收货人").fill("隔离测试")
+        student_dialog.get_by_placeholder("联系电话").fill("012-3456")
+        student_dialog.get_by_placeholder("详细地址").fill(address)
+        button(student_dialog, "暂存地址").click()
+        expect(student_dialog.get_by_text(address, exact=True)).to_be_visible()
+        assert student.evaluate("""addr => !JSON.stringify(localStorage).includes(addr)
+            && !JSON.stringify(sessionStorage).includes(addr)""", address)
+        assert not address_posts, address_posts
+        button(student_dialog, "删除").click()
+        expect(button(messagebox(student), "确定")).to_be_visible()
+        button(messagebox(student), "取消").click()
+        expect(student_dialog.get_by_text(address, exact=True)).to_be_visible()
+        button(student_dialog, "关闭").click()
+        button(student, "临时收货地址").click()
+        expect(student_dialog.get_by_text(address, exact=True)).to_be_visible()
+        expect(student_dialog.get_by_placeholder("收货人")).to_have_value("")
+        student.reload()
+        expect(student.locator(".user-card")).to_be_visible()
+        button(student, "临时收货地址").click()
+        expect(student_dialog.get_by_text("暂无临时地址，请在下方添加", exact=True)).to_be_visible()
+        expect(student_dialog.get_by_text(address, exact=True)).to_have_count(0)
+        assert not address_posts, address_posts
+        print("Other same-origin API mutation paths during address flow:", other_mutations, flush=True)
+        passed("temporary address clear disclosure; no persistent browser or server write; reload clears; Chinese cancel")
+
     with sync_playwright() as p:
         channel = os.environ.get("PLAYWRIGHT_BROWSER_CHANNEL", "chrome")
         browser = p.chromium.launch(channel=channel or None, headless=True)
@@ -158,6 +207,13 @@ def main():
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("response", lambda r: http_failures.append((r.status, urlparse(r.url).path)) if r.status >= 500 else None)
         try:
+            if address_only:
+                assert login(student, admin_stuid, admin_pass, "/user")["role"] == "admin"
+                address_flow(student)
+                assert not errors, errors
+                assert not http_failures, http_failures
+                print("PASS: address-only real-stack browser regression; no registration or account mutation; 0 page errors, 0 HTTP 5xx", flush=True)
+                return
             register(student)
             uid = login(student, name, password, "/user")["id"]
             assert login(admin, admin_stuid, admin_pass, "/admin/users")["role"] == "admin"
@@ -207,46 +263,7 @@ def main():
             expect(item.get_by_text("正常", exact=True)).to_be_visible()
             passed("global Chinese confirmation on admin action, canceled without mutation")
 
-            button(student, "临时收货地址").click()
-            student_dialog = dialog(student)
-            expect(student_dialog.get_by_text("仅在当前标签页暂存", exact=True)).to_be_visible()
-            expect(student_dialog.get_by_text("不会保存为账号地址", exact=False)).to_be_visible()
-            address = "隔离测试地址" + name
-            address_posts = []
-            def address_request(r):
-                p = urlparse(r.url)
-                if p.netloc != parsed.netloc or p.scheme != parsed.scheme or not p.path.startswith("/api/"):
-                    return
-                if r.method in ("POST", "PUT", "PATCH", "DELETE"):
-                    # Only relevant same-origin address mutations or the exact
-                    # synthetic address marker in a request constitute an address write.
-                    payload_has_address = address in (r.post_data or "")
-                    if "address" in p.path.lower() or payload_has_address:
-                        address_posts.append((r.method, p.path))
-            student.on("request", address_request)
-            student_dialog.get_by_placeholder("收货人").fill("隔离测试")
-            student_dialog.get_by_placeholder("联系电话").fill("012-3456")
-            student_dialog.get_by_placeholder("详细地址").fill(address)
-            button(student_dialog, "暂存地址").click()
-            expect(student_dialog.get_by_text(address, exact=True)).to_be_visible()
-            assert student.evaluate("""addr => !JSON.stringify(localStorage).includes(addr)
-                && !JSON.stringify(sessionStorage).includes(addr)""", address)
-            assert not address_posts, address_posts
-            button(student_dialog, "删除").click()
-            expect(button(messagebox(student), "确定")).to_be_visible()
-            button(messagebox(student), "取消").click()
-            expect(student_dialog.get_by_text(address, exact=True)).to_be_visible()
-            button(student_dialog, "关闭").click()
-            button(student, "临时收货地址").click()
-            expect(student_dialog.get_by_text(address, exact=True)).to_be_visible()
-            expect(student_dialog.get_by_placeholder("收货人")).to_have_value("")
-            student.reload()
-            badge(student, "未实名")
-            button(student, "临时收货地址").click()
-            expect(student_dialog.get_by_text("暂无临时地址，请在下方添加", exact=True)).to_be_visible()
-            expect(student_dialog.get_by_text(address, exact=True)).to_have_count(0)
-            assert not address_posts, address_posts
-            passed("temporary address clear disclosure; no persistent browser or server write; reload clears; Chinese cancel")
+            address_flow(student)
             assert not errors, errors
             assert not http_failures, http_failures
             print(f"PASS: {len(results)} real-stack grouped regressions; one synthetic account: {name}; 0 page errors, 0 HTTP 5xx", flush=True)
