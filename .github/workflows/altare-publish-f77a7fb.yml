@@ -1,13 +1,11 @@
 name: Publish audited Altare image f77a7fb
-on:
-  push:
-    branches: ['deploy/altare-image-f77a7fb']
-    paths: ['.github/workflows/altare-publish-f77a7fb.yml']
+# One-shot publication completed. Keep this audit recipe inert to avoid re-publishing.
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'yijieshusheng666/campus-secondhand' && github.ref == 'refs/heads/deploy/altare-image-f77a7fb' && github.actor == 'yijieshusheng666'
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
