@@ -450,9 +450,16 @@ class TradeIntegrationTest {
         // Pending payment is denied without consuming any funds; buyer retains cancel until
         // the bounded reconciler closes it. The automatic scheduler may have already run.
         if(OrderStateMachine.PENDING_PAY.equals(orders.findById(pending).getStatus())) {
-            mvc.perform(get("/api/orders").cookie(buyer.session()))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$[?(@.id == "+pending+")].sellerAvailable").value(List.of(false)));
+            MvcResult pendingList=mvc.perform(get("/api/orders").cookie(buyer.session()))
+                    .andExpect(status().isOk()).andReturn();
+            var pendingRow=java.util.stream.StreamSupport.stream(
+                    json.readTree(pendingList.getResponse().getContentAsByteArray()).spliterator(),false)
+                    .filter(row -> row.path("id").asLong()==pending).findFirst().orElseThrow();
+            assertTrue(pendingRow.path("sellerAvailable").isBoolean());
+            assertFalse(pendingRow.path("sellerAvailable").asBoolean());
+            assertFalse(java.util.stream.StreamSupport.stream(pendingRow.path("nextActions").spliterator(),false)
+                    .anyMatch(action -> OrderStateMachine.PAID.equals(action.path("status").asText())));
+
             MvcResult denied=mvc.perform(body(put("/api/orders/"+pending+"/status"),buyer,Map.of("status",OrderStateMachine.PAID))).andReturn();
             if(denied.getResponse().getStatus()==409) {
                 assertEquals("SELLER_UNAVAILABLE",json.readTree(denied.getResponse().getContentAsByteArray()).get("code").asText());

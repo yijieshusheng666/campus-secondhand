@@ -129,15 +129,18 @@ def main():
             assert j["code"]=="SELLER_UNAVAILABLE"
             passed("disabled seller not public in live catalog, exact AI search, detail or direct create")
             # The real bounded scheduler may cancel before this check, or buyer can cancel pending.
-            pending=status(b,orders["pending"])
             r=row(b,"pending")
             expect(r.get_by_role("button",name="模拟付款",exact=True)).to_have_count(0)
-            if pending["status"]=="待付款":
+            if "待付款" in r.locator(".order-tags").inner_text():
                 expect(r).to_contain_text("卖家账号暂不可交易")
                 pay=mutation(b,"PUT",f"/orders/{orders['pending']}/status",{"status":"待发货"},(400,409))
                 if status(b,orders["pending"])["status"]=="待付款":
                     assert pay["code"]=="SELLER_UNAVAILABLE"
-                    h.order_action(b,r,"取消订单","已取消")
+                    # A real scheduler tick may concurrently have closed it. Both
+                    # buyer cancellation and already-canceled terminal result are valid.
+                    with b.expect_response(lambda response:response.request.method=="PUT" and response.url.endswith(f"/api/orders/{orders['pending']}/status")) as rr:
+                        r.get_by_role("button",name="取消订单",exact=True).click();h.confirm(b)
+                    assert rr.value.status in (200,400)
             assert status(b,orders["pending"])["status"]=="已取消"
             passed("prior unpaid reservation cannot pay, buyer cancellation or actual scheduler releases stock")
             assert status(b,orders["paid"])["status"]=="待发货"
