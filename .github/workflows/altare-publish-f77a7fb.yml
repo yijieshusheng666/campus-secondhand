@@ -1,0 +1,66 @@
+name: Publish audited Altare image f77a7fb
+on:
+  push:
+    branches: ['deploy/altare-image-f77a7fb']
+    paths: ['.github/workflows/altare-publish-f77a7fb.yml']
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.repository == 'yijieshusheng666/campus-secondhand' && github.ref == 'refs/heads/deploy/altare-image-f77a7fb' && github.actor == 'yijieshusheng666'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE_SHA: f77a7fbd26042083476cabe318ade1b638edd1ff
+      PACKAGE_NAME: campus-secondhand-altare-f77a7fb
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out validated public source only
+        uses: actions/checkout@v4
+        with:
+          ref: f77a7fbd26042083476cabe318ade1b638edd1ff
+          path: pinned-source
+          persist-credentials: false
+      - name: Create minimal exact-source build context and check it
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-source rev-parse HEAD)" = "$SOURCE_SHA"
+          context="$RUNNER_TEMP/campus-altare-context"
+          mkdir "$context"
+          git -C pinned-source archive "$SOURCE_SHA" .dockerignore demo1/pom.xml demo1/src frontend \
+            ai-service/requirements-prod.txt ai-service/app \
+            ai-service/data/knowledge/{rules,guides,faq,campus,reference}.json \
+            deploy/altare/{Dockerfile,runtime.py,entrypoint.sh} \
+            deploy/nginx/{nginx.conf,docker-http.conf,security-headers.conf} | tar -xf - -C "$context"
+          python3 -B deploy/altare/audit_image.py --context "$context"
+      - name: Build exact source and verify isolated app
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/campus-altare-context"
+          docker build --platform linux/amd64 -f "$context/deploy/altare/Dockerfile" \
+            --label org.opencontainers.image.source=https://github.com/yijieshusheng666/campus-secondhand \
+            --label org.opencontainers.image.revision="$SOURCE_SHA" \
+            -t campus-altare:audited "$context"
+          python3 -B -m unittest discover -s pinned-source/deploy/altare -p test_runtime.py -v
+          bash pinned-source/deploy/altare/smoke.sh campus-altare:audited
+      - name: Check all final image layers and application files
+        run: python3 -B deploy/altare/audit_image.py --context "$RUNNER_TEMP/campus-altare-context" --image campus-altare:audited
+      - name: Publish tested image with unique source revision tag only
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${OWNER,,}/$PACKAGE_NAME:$SOURCE_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$OWNER" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          if docker manifest inspect "$image" >/dev/null 2>&1; then
+            echo "Refusing to overwrite an existing image tag" >&2
+            exit 1
+          fi
+          docker tag campus-altare:audited "$image"
+          docker push "$image"
+          docker inspect --format='Published digest: {{index .RepoDigests 0}}' "$image"
