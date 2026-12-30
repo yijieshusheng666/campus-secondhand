@@ -227,7 +227,7 @@ def main():
         assert student.evaluate("""addr => !JSON.stringify(localStorage).includes(addr)
             && !JSON.stringify(sessionStorage).includes(addr)""", address)
         assert not address_posts, address_posts
-        button(student_dialog, "删除").click()
+        button(student_dialog, "删除第1条临时地址").click()
         expect(button(messagebox(student), "确定")).to_be_visible()
         button(messagebox(student), "取消").click()
         expect(student_dialog.get_by_text(address, exact=True)).to_be_visible()
