@@ -10,6 +10,7 @@ import { useCurrentUser } from '../composables/useCurrentUser'
 import { categoryIcon } from '../icons'
 import { formatTime } from '../utils/format'
 import { useAddressBook } from '../composables/useAddressBook'
+import TemporaryAddressOptions from '../components/TemporaryAddressOptions.vue'
 import { isRouteId } from '../utils/sessionPolicy'
 import { goodsImageUrls, purchaseIntent } from '../utils/goodsIntent'
 import { aiSearchAvailable, noteAiSearchRateLimit } from '../utils/aiSearchBackoff'
@@ -254,6 +255,7 @@ function openBuy(goods) {
 }
 
 function chooseAddress(idx) {
+  if (buying.value || !addresses.value[idx]) return
   selectedAddress.value = idx
 }
 
@@ -504,11 +506,8 @@ async function openFromQuery() {
     <h4 class="block-title">选择临时收货地址</h4>
     <p class="addr-empty">仅显示本标签页暂存的地址；刷新或退出后清空。提交订单时才提交所选收货信息。</p>
     <div v-if="addresses.length === 0" class="addr-empty">暂无临时地址，请填写本次订单地址</div>
-    <div v-for="(addr, idx) in addresses" :key="idx" class="addr-item" :class="{ selected: selectedAddress === idx }"
-      @click="chooseAddress(idx)">
-      <div class="addr-name">{{ addr.receiver }} {{ addr.phone }}</div>
-      <div class="addr-detail">{{ addr.address }}</div>
-    </div>
+    <TemporaryAddressOptions mode="checkout" :addresses="addresses" :selected-index="selectedAddress"
+      :disabled="buying" @select="chooseAddress" />
 
     <h4 class="block-title">或填写本次订单地址</h4>
     <el-input v-model="buyForm.receiver" placeholder="收货人" style="margin-bottom: 10px" />
@@ -736,17 +735,6 @@ async function openFromQuery() {
 .order-goods-price { color: var(--price-color); font-size: 17px; font-weight: bold; }
 .block-title { margin: 14px 0 8px; font-size: 14px; }
 .addr-empty { color: #999; font-size: 13px; margin-bottom: 8px; }
-.addr-item {
-  padding: 10px;
-  border: 1px solid #ddd;
-  border-radius: 10px;
-  margin-bottom: 8px;
-  cursor: pointer;
-}
-.addr-item:hover { border-color: #ffd21e; }
-.addr-item.selected { border-color: #ffd21e; background: #fffbea; }
-.addr-name { font-weight: bold; }
-.addr-detail { font-size: 13px; color: #666; margin-top: 4px; }
 
 /* ============================================================
    移动端适配（≤768px）

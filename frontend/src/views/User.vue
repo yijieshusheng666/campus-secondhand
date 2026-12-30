@@ -1,11 +1,12 @@
 <script setup>
 import { getPages } from '../utils/pages.js'
-import { reactive, ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { reactive, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
 import request from '../api'
 import { useAddressBook } from '../composables/useAddressBook'
+import TemporaryAddressOptions from '../components/TemporaryAddressOptions.vue'
 import ReviewDialog from '../components/ReviewDialog.vue'
 import DisputeWorkbench from '../components/DisputeWorkbench.vue'
 import { statusIcon, escrowIcon, actionIcon } from '../icons'
@@ -44,6 +45,8 @@ const savingAvatar = ref(false)
 const addrDialog = ref(false)
 const addresses = useAddressBook()
 const selectedAddrId = ref(null)
+const addressOptions = ref(null)
+const addressReceiverInput = ref(null)
 const addrForm = ref({ receiver: '', phone: '', address: '' })
 
 // Campus identity is manually reviewed against authoritative school records.
@@ -480,9 +483,16 @@ function openAddrDialog() {
 }
 
 function selectAddr(idx) {
-  selectedAddrId.value = idx
   const addr = addresses.value[idx]
+  if (!addr) return
+  selectedAddrId.value = idx
   addrForm.value = { receiver: addr.receiver, phone: addr.phone, address: addr.address }
+}
+
+async function startAddressDraft() {
+  resetAddressDraft()
+  await nextTick()
+  if (addrDialog.value) addressReceiverInput.value?.focus()
 }
 
 function saveAddress() {
@@ -514,6 +524,11 @@ async function deleteAddr(idx) {
   if (selectedAddrId.value === idx) resetAddressDraft()
   else if (selectedAddrId.value !== null && selectedAddrId.value > idx) selectedAddrId.value--
   ElMessage.success('临时地址已删除')
+  await nextTick()
+  if (!sameSession(generation, id) || !addrDialog.value) return
+  if (!addressOptions.value?.focusEdit(Math.min(idx, addresses.value.length - 1))) {
+    addressReceiverInput.value?.focus()
+  }
 }
 
 // 首屏骨架屏的开关。个人中心一进来就并发打 4 个接口（我的商品 / 售出记录 /
@@ -732,18 +747,12 @@ onBeforeUnmount(() => {
     <el-alert class="addr-notice" type="info" :closable="false" title="仅在当前标签页暂存"
       description="仅供本标签页内下单选择。刷新、关闭标签页、退出或重新登录后清空；不会保存为账号地址，也不会跨设备同步。提交订单时才会将所选地址作为订单履约资料提交。" />
     <div class="addr-list">
-      <div v-for="(addr, idx) in addresses" :key="idx" class="addr-item" :class="{ active: selectedAddrId === idx }"
-        @click="selectAddr(idx)">
-        <div>
-          <div>{{ addr.receiver }} {{ addr.phone }}</div>
-          <div class="addr-detail">{{ addr.address }}</div>
-        </div>
-        <el-button size="small" type="danger" link @click.stop="deleteAddr(idx)">删除</el-button>
-      </div>
+      <TemporaryAddressOptions ref="addressOptions" mode="edit" :addresses="addresses"
+        :selected-index="selectedAddrId" @select="selectAddr" @remove="deleteAddr" />
       <div v-if="addresses.length === 0" class="addr-empty">暂无临时地址，请在下方添加</div>
     </div>
-    <el-button v-if="selectedAddrId !== null" text type="primary" @click="resetAddressDraft">新增另一条临时地址</el-button>
-    <el-input v-model="addrForm.receiver" placeholder="收货人" style="margin-bottom: 10px" />
+    <el-button v-if="selectedAddrId !== null" text type="primary" @click="startAddressDraft">新增另一条临时地址</el-button>
+    <el-input ref="addressReceiverInput" v-model="addrForm.receiver" placeholder="收货人" style="margin-bottom: 10px" />
     <el-input v-model="addrForm.phone" placeholder="联系电话" style="margin-bottom: 10px" />
     <el-input v-model="addrForm.address" type="textarea" placeholder="详细地址" />
     <template #footer>
@@ -929,19 +938,6 @@ onBeforeUnmount(() => {
 .sale-actions { margin-top: 8px; text-align: right; }
 .addr-notice { margin-bottom: 12px; }
 .addr-list { margin-bottom: 14px; max-height: 240px; overflow-y: auto; }
-.addr-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px;
-  border: 1px solid #ddd;
-  border-radius: 8px;
-  margin-bottom: 8px;
-  cursor: pointer;
-  font-size: 14px;
-}
-.addr-item.active { border-color: #ffd21e; background: #fffbea; }
-.addr-detail { font-size: 13px; color: #666; margin-top: 2px; }
 .addr-empty { color: #999; font-size: 13px; padding: 8px 0; }
 
 /* ============================================================
