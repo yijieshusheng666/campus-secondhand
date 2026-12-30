@@ -118,11 +118,24 @@ def order_action(p, row, label, status):
 
 
 def card(p):
+    # An exact title must be returned by the first real response, not eventually
+    # appear after another click, retry or wait for the AI outbox worker.
     goto(p, "/")
     p.get_by_placeholder("搜校园好物，比如 MacBook、高数书").fill(TITLE)
-    button(p, "搜一搜").click()
+    with p.expect_response(lambda r: r.request.method == "GET" and
+                           ("/api/ai/search?" in r.url or
+                            ("/api/goods?" in r.url and "keyword=" in r.url)),
+                           timeout=15000) as rr:
+        button(p, "搜一搜").click()
+    response = rr.value
+    assert response.ok, response.status
+    result_data = response.json()
+    rows = result_data if isinstance(result_data, list) else result_data["data"]
+    assert rows and rows[0]["title"] == TITLE and rows[0]["status"] == "在售", "Exact live title missing from first ranked result"
+    assert len({r["id"] for r in rows}) == len(rows), "Duplicate goods in ranked result"
     result = p.locator(".goods-card").filter(has_text=TITLE)
     expect(result).to_be_visible(timeout=15000)
+    expect(p.locator(".goods-card").first.locator(".gc-title")).to_have_text(TITLE)
     return result
 
 
@@ -175,6 +188,29 @@ def main():
             confirm(admin)
             expect(r).to_contain_text("在售")
             checked("real publish and moderation")
+            card(stranger)
+            checked("first real search immediately after approval ranks exact live catalog title without index wait")
+            # Input length validation uses Unicode code points across the UI and both real endpoints.
+            goto(stranger, "/")
+            search_calls = []
+            def record_search(req):
+                if "/api/ai/search?" in req.url or ("/api/goods?" in req.url and "keyword=" in req.url):
+                    search_calls.append(req.url)
+            stranger.on("request", record_search)
+            search = stranger.get_by_placeholder("搜校园好物，比如 MacBook、高数书")
+            search.fill("😀" * 501)
+            button(stranger, "搜一搜").click()
+            expect(stranger.locator(".search-alert")).to_contain_text("500")
+            expect(stranger.get_by_text("没找到匹配的宝贝，换个说法试试")).to_have_count(0)
+            stranger.wait_for_timeout(200)
+            assert not search_calls, "Overlength input must not make AI or keyword HTTP requests"
+            stranger.remove_listener("request", record_search)
+            for endpoint in ("/api/ai/search", "/api/goods"):
+                valid = stranger.context.request.get(BASE + endpoint, params={"keyword":"😀" * 500})
+                assert valid.status == 200, (endpoint, valid.status)
+                invalid = stranger.context.request.get(BASE + endpoint, params={"keyword":"😀" * 501})
+                assert invalid.status == 400, (endpoint, invalid.status)
+            checked("501 Unicode code points explicitly rejected in UI and both real APIs; 500 accepted")
             card(buyer).get_by_role("button", name="聊一聊", exact=True).click()
             buyer.wait_for_url("**/messages?**")
             buyer.get_by_placeholder("问一问成色、能不能便宜点…").fill(CHAT)
@@ -257,6 +293,10 @@ def main():
             expect(ar.get_by_alt_text("已归档的纠纷图片证据")).to_be_visible()
             ar.get_by_role("textbox",name="裁定依据和说明").fill(PREFIX+" 合成审核依据")
             post_ok(admin,f"/api/disputes/{dispute_id}/rule",lambda:(ar.get_by_role("button",name="支持买家 · 模拟退款").click(),confirm(admin)))
+            # Immediately query through another actual user's Chromium context;
+            # no polling, sleeping or second search to hide an unsettled index.
+            card(stranger)
+            checked("first search immediately after adjudicated simulated refund sees exact current live item")
             expect(admin.locator(".done-card").filter(has_text=TITLE)).to_be_visible()
             expect(order_row(buyer)).to_contain_text("已退款")
             checked("admin sees immutable evidence, rules only when eligible, actual simulated refund updated order")
