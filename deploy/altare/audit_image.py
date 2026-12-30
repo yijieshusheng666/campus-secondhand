@@ -2,6 +2,7 @@
 Reports only paths/categories, never matched credential bytes.
 """
 import argparse
+import hashlib
 import io
 import json
 import re
@@ -103,6 +104,34 @@ def ensure_clean(issues):
             print(f"REJECT {category}: {path}")
         raise SystemExit(f"Publication blocked: {len(issues)} suspicious entries")
 
+def verify_vendor_test_vector(image):
+    """Permit the GnuTLS embedded public test-vector only in the identical
+    official signed Debian package binary, checked independently of the build.
+    Never waive scans on an arbitrary OS path or application content.
+    """
+    vendor_path = "/usr/lib/x86_64-linux-gnu/libgnutls.so.30.34.3"
+    script = r'''
+set -eu
+path=/usr/lib/x86_64-linux-gnu/libgnutls.so.30.34.3
+case "$(dpkg-query -S "$path")" in libgnutls30:amd64:*) ;; *) exit 1;; esac
+version=$(dpkg-query -W -f='${Version}' libgnutls30:amd64)
+work=$(mktemp -d)
+cd "$work"
+apt-get update -qq >&2
+apt-get download "libgnutls30:amd64=$version" >&2
+set -- ./*.deb
+test "$#" -eq 1
+mkdir reference
+dpkg-deb -x "$1" reference
+cmp "$path" "reference$path"
+sha256sum "$path" | cut -d' ' -f1
+'''
+    digest = subprocess.check_output(["docker", "run", "--rm", "--entrypoint", "/bin/sh",
+                                      image, "-ec", script], text=True).strip()
+    if not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise SystemExit("Unable to attest the GnuTLS vendor library")
+    return vendor_path.lstrip("/"), digest
+
 def audit_image(image):
     issues = set()
     info = subprocess.check_output(["docker", "image", "inspect", image])
@@ -114,6 +143,7 @@ def audit_image(image):
         key = assignment.split("=",1)[0]
         if re.search(r"PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|DATA_KEY", key, re.I):
             issues.add(("<image metadata>", f"embedded sensitive environment key {key}"))
+    vendor_path, vendor_digest = verify_vendor_test_vector(image)
     layers_scanned = regular_files = app_files = 0
     with tempfile.TemporaryDirectory(prefix="campus-image-audit-") as temp:
         saved = Path(temp) / "saved-image.tar"
@@ -140,7 +170,17 @@ def audit_image(image):
                         if not entry.isfile(): continue
                         regular_files += 1
                         body = layer.extractfile(entry)
-                        if name == "opt/secondhand/app.jar":
+                        if name == vendor_path:
+                            binary = body.read()
+                            if binary.startswith(b"\x7fELF") and hashlib.sha256(binary).hexdigest() == vendor_digest:
+                                # All credential classes except the attested, built-in
+                                # vendor PEM test vector remain subject to the gate.
+                                for category in matches(binary, {k:v for k,v in SECRET_PATTERNS.items() if k != "PEM private key"}):
+                                    issues.add((name, category))
+                                print("Verified signed Debian GnuTLS library bytes; embedded vendor test-vector not project credential")
+                            else:
+                                scan_file(binary, name, issues)
+                        elif name == "opt/secondhand/app.jar":
                             jar = body.read()
                             audit_jar(jar, name, issues)
                         elif app_path and entry.size <= 32 * 1024 * 1024:
