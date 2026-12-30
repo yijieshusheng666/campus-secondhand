@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { formatBudget } from '../src/utils/format.js'
 import { goodsImageUrls, purchaseIntent } from '../src/utils/goodsIntent.js'
-import { MAX_IMAGE_BYTES, validateGoodsImages } from '../src/utils/goodsUploads.js'
+import { MAX_IMAGE_BYTES, MAX_TOTAL_BYTES, DEFAULT_IMAGE_POLICY, goodsUploadLimitsText, normalizeGoodsImagePolicy, validateGoodsImages } from '../src/utils/goodsUploads.js'
+import { requestFailureMessage } from '../src/utils/httpPolicy.js'
 import { imgFallback, IMG_PLACEHOLDER } from '../src/directives/imgFallback.js'
 import { safeReturnPath } from '../src/utils/sessionPolicy.js'
 
@@ -42,9 +43,12 @@ test('multiple image validation preserves good neighbours and enforces count and
   const empty = file('image/gif', 0)
   const huge = file('image/png', MAX_IMAGE_BYTES + 1)
   const overflow = file('image/png', 1024 * 1024)
-  const small = file('image/gif', 512 * 1024)
+  const small = file('image/gif', 1)
   const inputs = [a,b,bad,empty,huge,overflow,small]
-  assert.deepEqual(validateGoodsImages(inputs), { accepted: [a,b,small], rejected: [bad,empty,huge,overflow] })
+  assert.equal(MAX_TOTAL_BYTES, 9 * 1024 * 1024)
+  assert.deepEqual(validateGoodsImages(inputs), { accepted: [a,b], rejected: [bad,empty,huge,overflow,small] })
+  const plusOne = file('image/jpeg', 4 * 1024 * 1024 + 1)
+  assert.deepEqual(validateGoodsImages([a,plusOne]), { accepted: [a], rejected: [plusOne] })
   const seven = Array.from({ length: 7 }, () => file('image/png', 1))
   assert.deepEqual(validateGoodsImages(seven), { accepted: seven.slice(0, 6), rejected: seven.slice(6) })
 })
@@ -99,4 +103,38 @@ test('AI search cooldown honours delta-seconds and HTTP date without shortening 
   noteAiSearchRateLimit('1', now + 1000)
   assert.ok(!aiSearchAvailable(now + 119_999))
   assert.ok(aiSearchAvailable(now + 120_000))
+})
+
+
+test('server image policy can tighten limits without relaxing safe browser transport caps', () => {
+  assert.equal(normalizeGoodsImagePolicy(null), DEFAULT_IMAGE_POLICY)
+  assert.equal(normalizeGoodsImagePolicy({ maxImageCount: -1 }), DEFAULT_IMAGE_POLICY)
+  const stricter = normalizeGoodsImagePolicy({
+    maxImageCount: 2, maxImageBytes: 2 * 1024 * 1024, maxTotalBytes: 3 * 1024 * 1024,
+    allowedMimeTypes: ['image/png', 'image/svg+xml']
+  })
+  const p = file('image/png', 2 * 1024 * 1024)
+  const gif = file('image/gif', 1)
+  const exceeds = file('image/png', 1024 * 1024 + 1)
+  assert.deepEqual(validateGoodsImages([p,gif,exceeds], stricter), { accepted: [p], rejected: [gif,exceeds] })
+  assert.match(goodsUploadLimitsText(stricter), /最多2张.*2 MiB.*3 MiB/)
+  assert.match(goodsUploadLimitsText(), /5 MiB.*9 MiB/)
+  const unsafe = normalizeGoodsImagePolicy({ maxImageCount: 99, maxImageBytes: 99 * 1024 * 1024,
+    maxTotalBytes: 99 * 1024 * 1024, allowedMimeTypes: ['image/png', 'text/plain'] })
+  assert.equal(unsafe.maxImageCount, 6)
+  assert.equal(unsafe.maxImageBytes, MAX_IMAGE_BYTES)
+  assert.equal(unsafe.maxTotalBytes, MAX_TOTAL_BYTES)
+  assert.deepEqual(unsafe.allowedMimeTypes, ['image/png'])
+})
+
+test('publish owns one structured error: business or transport, never both', () => {
+  const fallback = '发布失败，请稍后重试'
+  assert.equal(requestFailureMessage({ response: { status: 400, data: { message: '不是有效图片' } } }, fallback), '不是有效图片')
+  assert.equal(requestFailureMessage({ response: { status: 400, data: '<html>bad request</html>' } }, fallback), fallback)
+  assert.equal(requestFailureMessage({ response: { status: 413, data: '<html>large</html>' } }, fallback), '上传内容过大，请减少内容后重试')
+  assert.equal(requestFailureMessage({ response: { status: 503, data: { message: 'upstream' } } }, fallback), '服务暂时不可用，请稍后重试')
+  assert.equal(requestFailureMessage({ code: 'ERR_NETWORK', request: {} }, fallback), '网络连接失败，请检查网络后重试')
+  assert.equal(requestFailureMessage({ code: 'ECONNABORTED', request: {} }, fallback), '请求超时，请稍后重试')
+  assert.equal(requestFailureMessage({ code: 'ERR_CANCELED' }, fallback), null)
+  assert.equal(requestFailureMessage(new Error('private internal error'), fallback), fallback)
 })

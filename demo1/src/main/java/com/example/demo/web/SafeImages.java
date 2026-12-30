@@ -11,6 +11,7 @@ import org.springframework.web.multipart.MultipartFile;
 /** Decode a bounded real image and normalize to clean PNG, never preserve attacker-supplied bytes. */
 public final class SafeImages {
     public static final long MAX_BYTES=5L*1024*1024;
+    public static final Set<String> UPLOAD_MIME_TYPES=Set.of("image/jpeg", "image/png", "image/gif");
     private static final long MAX_PIXELS=8_000_000L;
     private SafeImages(){}
     public record Stored(String name,String sha256){}
@@ -22,12 +23,12 @@ public final class SafeImages {
         return file;
     }
     public static Stored store(MultipartFile upload,Path root) throws IOException {
-        if(upload==null||upload.isEmpty()||upload.getSize()>MAX_BYTES) throw new IllegalArgumentException("图片不能为空且单张最多5MB");
+        if(upload==null||upload.isEmpty()||upload.getSize()>MAX_BYTES) throw new IllegalArgumentException("图片不能为空且单张最多5 MiB");
         String name=upload.getOriginalFilename()==null?"":upload.getOriginalFilename();
         int dot=name.lastIndexOf('.');
         String ext=dot<0?"":name.substring(dot+1).toLowerCase(Locale.ROOT);
         if(ext.equals("jpg"))ext="jpeg";
-        if(!Set.of("jpeg","png","gif").contains(ext)||!Objects.equals(upload.getContentType(),"image/"+ext))
+        if(!UPLOAD_MIME_TYPES.contains("image/"+ext)||!Objects.equals(upload.getContentType(),"image/"+ext))
             throw new IllegalArgumentException("图片仅支持真实 JPEG/PNG/GIF 格式");
         Files.createDirectories(root);
         Path tmp=Files.createTempFile(root,"image-",".tmp");

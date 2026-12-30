@@ -10,3 +10,5 @@
 - 身份状态读写与撤回回归涵盖待审核、已通过、已驳回三类状态；不因审核完成丢失管理员显式审计入口。地址暂存不写入浏览器持久存储或地址 API，刷新后清除，且验证命令式默认确认按钮为中文。
 
 - 真实隔离栈客户专项（仅可在可丢弃的本地测试数据库运行）：先启动已构建的前端、真实 Java/MySQL/AI 服务和专用测试管理员，显式设置 `CAMPUS_TEST_ISOLATED=1`、`CAMPUS_BASE=http://127.0.0.1:<测试端口>`、`WEB_ADMIN_STUID`、`WEB_ADMIN_PASSWORD`，运行 `python tests/customer_live.py`（需要 Python Playwright 和 Chrome）。可设置 `CAMPUS_TEST_ARTIFACTS` 保存测试结果及截图；默认写入临时目录。该脚本创建随机合成买卖双方账号、真实审核商品、求购和一个未付款订单，不付款或调用付费服务；最后一个 429 场景仅故障注入一条 AI 响应，不实际耗尽共享限额，随后验证真实关键词接口。勿指向真实业务数据库。
+
+- 图片/头像专项：构建后运行 python tests/customer_upload_ui.py（隔离 mock HTTP；字节级真实 PNG 文件，验证服务端策略收紧、9 MiB+1 拒绝、精确 9 MiB 提交、400/413/网络错误各自仅一次提示、原生头像单选键盘操作）。真实 Java/MySQL 回归：显式设置 CAMPUS_TEST_ISOLATED=1 和 CAMPUS_BASE=http://127.0.0.1:<测试端口> 后运行 python tests/customer_upload_live.py；使用随机合成学生账号，真实校验上传策略鉴权、精确5+4 MiB、后端绕过前端+1字节/非法MIME/空文件/7张、真实图片解码400、单次网络故障注入、头像刷新持久化。不得对正式业务数据库执行，默认输出到临时目录（可选 CAMPUS_TEST_ARTIFACTS）。

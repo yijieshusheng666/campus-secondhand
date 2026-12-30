@@ -216,6 +216,7 @@ def main():
             page.goto(base + '/publish')
             image_input = page.locator('input[type=file]')
             expect(image_input).to_have_attribute('multiple', '')
+            expect(image_input).to_be_enabled()
             a = {'name': 'one.png', 'mimeType': 'image/png', 'buffer': PHOTOS['/test-photo/a.png']}
             b = {'name': 'two.png', 'mimeType': 'image/png', 'buffer': PHOTOS['/test-photo/b.png']}
             bad = {'name': 'bad.txt', 'mimeType': 'text/plain', 'buffer': b'not an image'}

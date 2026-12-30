@@ -16,3 +16,19 @@ export function friendlyError(status, body, fallback = '请求失败，请稍后
     && !/Exception|Traceback|SQLException|localhost|127\.0\.0\.1|java\.|password=|https?:\/\//i.test(message)) return message
   return fallback
 }
+
+/** A caller that owns its error presentation must classify the failure once.
+ *  Only Axios transport failures without an HTTP response are described as network errors.
+ *  Cancellation on route/session change must not produce an obsolete account toast.
+ */
+export function requestFailureMessage(error, fallback = '请求失败，请稍后重试') {
+  if (error?.code === 'ERR_CANCELED') return null
+  if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') return '请求超时，请稍后重试'
+  if (error?.response) {
+    const status = error.response.status
+    const defaultMessage = status === 413 ? '上传内容过大，请减少内容后重试' : fallback
+    return friendlyError(status, error.response.data, defaultMessage)
+  }
+  if (error?.code === 'ERR_NETWORK' || error?.request) return '网络连接失败，请检查网络后重试'
+  return fallback
+}

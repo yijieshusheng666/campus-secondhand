@@ -98,6 +98,7 @@ def publish(page,title,price,photos):
     if photos:
         upload=page.locator('input[type=file]')
         expect(upload).to_have_attribute('multiple','')
+        expect(upload).to_be_enabled()
         upload.set_input_files(photos)
         expect(page.locator('.el-upload-list__item')).to_have_count(len(photos))
     with page.expect_response(lambda r:r.url.endswith('/api/goods') and r.request.method=='POST',timeout=30000) as reply:

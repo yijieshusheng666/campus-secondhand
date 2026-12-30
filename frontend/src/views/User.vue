@@ -263,7 +263,8 @@ function openAvatarDialog() {
 }
 
 async function saveAvatar() {
-  if (!selectedAvatar.value) {
+  if (savingAvatar.value) return
+  if (!AVATARS.some(avatar => avatar.key === selectedAvatar.value)) {
     ElMessage.warning('请先选一张头像')
     return
   }
@@ -701,13 +702,15 @@ onBeforeUnmount(() => {
   <template v-if="user">
   <!-- 头像弹窗：只给内置的 4 张，点一下即选中 -->
   <el-dialog v-model="avatarDialog" title="更换头像" width="400px">
-    <div class="avatar-picker">
-      <div v-for="a in AVATARS" :key="a.key" class="avatar-option"
-        :class="{ active: selectedAvatar === a.key }" :title="a.name" @click="selectedAvatar = a.key">
-        <img  loading="lazy" :src="a.url" :alt="a.name">
+    <fieldset class="avatar-picker" :disabled="savingAvatar">
+      <legend class="avatar-legend">选择头像</legend>
+      <label v-for="a in AVATARS" :key="a.key" class="avatar-option"
+        :class="{ active: selectedAvatar === a.key }">
+        <input v-model="selectedAvatar" class="avatar-radio" type="radio" name="profile-avatar" :value="a.key">
+        <img loading="lazy" :src="a.url" alt="">
         <span class="avatar-name">{{ a.name }}</span>
-      </div>
-    </div>
+      </label>
+    </fieldset>
     <p class="avatar-note">头像只能从上面这几张里选，保存后全站（导航、聊天、个人中心）都会同步。</p>
     <template #footer>
       <el-button @click="avatarDialog = false">取消</el-button>
@@ -853,7 +856,8 @@ onBeforeUnmount(() => {
 .edit-note { font-size: 12px; color: #b8860b; margin: 0; line-height: 1.6; }
 
 /* 头像选盘：4 张内置头像，选中项描边高亮 */
-.avatar-picker { display: flex; gap: 14px; justify-content: center; }
+.avatar-picker { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; border: 0; margin: 0; padding: 0; min-width: 0; }
+.avatar-legend, .avatar-radio { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .avatar-option {
   display: flex;
   flex-direction: column;
@@ -866,6 +870,7 @@ onBeforeUnmount(() => {
   transition: all 0.2s;
 }
 .avatar-option:hover { background: #fffbea; }
+.avatar-option:focus-within { outline: 2px solid #705600; outline-offset: 2px; }
 .avatar-option.active { border-color: var(--el-color-primary-dark-2); background: #fffbea; }
 .avatar-option img { width: 56px; height: 56px; border-radius: 50%; display: block; }
 .avatar-name { font-size: 12px; color: #666; }

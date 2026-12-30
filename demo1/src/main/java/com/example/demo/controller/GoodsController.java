@@ -39,6 +39,7 @@ import com.example.demo.web.ApiResponses;
 import com.example.demo.web.RequestUtils;
 import com.example.demo.web.UploadPaths;
 import com.example.demo.web.SafeImages;
+import com.example.demo.web.GoodsUploadPolicy;
 import com.example.demo.web.PageBounds;
 import com.example.demo.service.GoodsIndexSync;
 import com.example.demo.mapper.OrderMapper;
@@ -59,13 +60,6 @@ public class GoodsController {
     private static final int MAX_TITLE = 80;
     private static final int MAX_DESCRIPTION = 1000;
     private static final int MAX_COURSE_CODE = 40;
-
-    /**
-     * 允许上传的图片扩展名白名单。
-     * 落盘文件名只可能是 {@code UUID.已知后缀}，避免同源存储型 XSS 与路径穿越。
-     */
-    private static final Set<String> ALLOWED_IMAGE_EXT =
-            Set.of("jpg", "jpeg", "png", "gif");
 
     @Autowired
     private GoodsMapper goodsMapper;
@@ -97,6 +91,12 @@ public class GoodsController {
         String selected = PageBounds.keyword(category);
         if (query.isEmpty()) return ResponseEntity.ok(goodsMapper.findAvailablePage(selected,"",b.size(),b.offset()));
         return ResponseEntity.ok(goodsMapper.findPublicSearchPage(selected,query,null,List.of(),b.size(),b.offset()));
+    }
+
+    // Authenticated publish-page metadata: the server remains the authority.
+    @GetMapping("/upload-policy")
+    public Map<String, Object> uploadPolicy() {
+        return GoodsUploadPolicy.view();
     }
 
     // 我发布的商品：包含全部状态，供个人中心管理（待审核 / 在售 / 已下架 / 已售 / 未通过）
@@ -143,6 +143,9 @@ public class GoodsController {
             if (invalid != null) {
                 return ResponseEntity.badRequest().body(ApiResponses.fail(invalid));
             }
+
+            // Validate the whole image batch before consuming model/decode resources or writing files.
+            GoodsUploadPolicy.validate(images);
 
             // A6 内容风控：违禁内容直接拒绝发布（前端发布前也会查一次，这里是后端兜底）
             JSONObject check = aiClient.moderate(cleanTitle, cleanDesc);
@@ -344,12 +347,7 @@ public class GoodsController {
 
     private void storeImages(MultipartFile[] images,List<String> names) throws Exception {
         if(images==null)return;
-        if(images.length>6)throw new IllegalArgumentException("最多上传6张图片");
-        long total=0;
         for(MultipartFile image:images) {
-            if(image==null||image.isEmpty())continue;
-            total+=image.getSize();
-            if(total>9L*1024*1024)throw new IllegalArgumentException("图片总大小不能超过9MB");
             names.add(SafeImages.store(image,UploadPaths.ensureDir().toPath()).name());
         }
     }

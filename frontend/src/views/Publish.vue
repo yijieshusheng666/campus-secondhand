@@ -1,22 +1,26 @@
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useApiRequest } from '../composables/useApiRequest'
-import request, { AI_TIMEOUT } from '../api'
+import request, { AI_TIMEOUT, friendlyError } from '../api'
 import { categories, loadCategories } from '../categories'
+import { requestFailureMessage } from '../utils/httpPolicy'
 import { useCurrentUser } from '../composables/useCurrentUser'
-import { IMAGE_TYPES, MAX_IMAGE_COUNT, validateGoodsImages } from '../utils/goodsUploads'
+import { IMAGE_TYPES, DEFAULT_IMAGE_POLICY, normalizeGoodsImagePolicy, goodsUploadLimitsText, validateGoodsImages } from '../utils/goodsUploads'
 
 const router = useRouter()
 
 // 统一错误提示口径：网络/HTTP 错误由 useApiRequest 自动 ElMessage.error 并抛异常
-const api = useApiRequest('操作失败，请检查后端服务')
+const api = useApiRequest('操作失败，请稍后重试')
 
 const form = reactive({ title: '', category: '', price: null, description: '' })
 const fileList = ref([])
 const uploadRef = ref(null)
 const submitting = ref(false)
+const imagePolicy = ref(DEFAULT_IMAGE_POLICY)
+const imagePolicyLoading = ref(true)
+const imageWarning = computed(() => goodsUploadLimitsText(imagePolicy.value))
 
 // A4 智能定价建议
 const priceHint = ref(null)
@@ -41,8 +45,8 @@ async function suggestPrice() {
     } else {
       ElMessage.info(data.message || '暂时估不出参考价')
     }
-  } catch (e) {
-    ElMessage.error('参考价获取失败，请检查后端服务')
+  } catch {
+    // useApiRequest has already shown the appropriate structured failure once.
   } finally {
     priceLoading.value = false
   }
@@ -106,23 +110,35 @@ async function checkContent() {
   }
 }
 
-onMounted(async () => {
-  await loadCategories()
-  if (!form.category && categories.value.length) {
-    form.category = categories.value[0].name
+async function loadImagePolicy() {
+  try {
+    const { data } = await api.get('/goods/upload-policy', { silent: true })
+    imagePolicy.value = normalizeGoodsImagePolicy(data)
+    // If a stricter server policy arrives after selection, revalidate the current draft.
+    onChange(null, fileList.value)
+  } catch {
+    // A conservative byte-exact default remains usable; the server validates every upload.
+  } finally {
+    imagePolicyLoading.value = false
   }
+}
+
+onMounted(async () => {
   const user = useCurrentUser()
   if (!user.value) {
     ElMessage.warning('请先登录')
     setTimeout(() => router.push('/login'), 800)
+    return
+  }
+  await Promise.all([loadCategories(), loadImagePolicy()])
+  if (!form.category && categories.value.length) {
+    form.category = categories.value[0].name
   }
 })
-
-const IMAGE_WARNING = '仅支持非空 JPEG、PNG、GIF；最多6张，每张不超过5MB，总计不超过9.5MB'
 const warnedFiles = new WeakSet()
 
 function onChange(_file, list) {
-  const { accepted, rejected } = validateGoodsImages(list)
+  const { accepted, rejected } = validateGoodsImages(list, imagePolicy.value)
   if (!rejected.length) return
   fileList.value = accepted
   let warn = false
@@ -132,17 +148,17 @@ function onChange(_file, list) {
     warn = true
     if (file.url?.startsWith('blob:')) URL.revokeObjectURL(file.url)
   }
-  if (warn) ElMessage.warning(IMAGE_WARNING)
+  if (warn) ElMessage.warning(imageWarning.value)
 }
 
 function onExceed() {
-  ElMessage.warning('最多上传6张图片，请减少本次选择的图片数量或先移除旧图')
+  ElMessage.warning('最多上传' + imagePolicy.value.maxImageCount + '张图片，请减少本次选择的图片数量或先移除旧图')
 }
 
 async function onPublish() {
-  if (submitting.value) return
-  if (validateGoodsImages(fileList.value).rejected.length) {
-    ElMessage.warning(IMAGE_WARNING)
+  if (submitting.value || imagePolicyLoading.value) return
+  if (validateGoodsImages(fileList.value, imagePolicy.value).rejected.length) {
+    ElMessage.warning(imageWarning.value)
     return
   }
   // 价格必须显式判空，不能写 !form.price：输入框是 :min="0"（允许填 0 表示赠送），
@@ -193,7 +209,8 @@ async function onPublish() {
   })
 
   try {
-    const { data } = await api.post('/goods', formData)
+    // This call owns its message. Suppress the wrapper's automatic toast to avoid duplicates.
+    const { data } = await api.post('/goods', formData, { silent: true })
     if (data.success) {
       // 发布后进入「待审核」，审核通过才会在首页展示
       let hint = '发布成功，等待管理员审核后上架'
@@ -211,10 +228,11 @@ async function onPublish() {
       ElMessage.success({ message: hint, duration: hint.length > 6 ? 4000 : 2000 })
       router.push('/user')
     } else {
-      ElMessage.error('发布失败')
+      ElMessage.error(friendlyError(400, data, '发布失败，请稍后重试'))
     }
-  } catch (e) {
-    ElMessage.error('网络错误，请检查后端服务是否启动')
+  } catch (error) {
+    const message = requestFailureMessage(error, '发布失败，请稍后重试')
+    if (message) ElMessage.error(message)
   } finally {
     submitting.value = false
   }
@@ -250,22 +268,22 @@ async function onPublish() {
           <el-input v-model="form.description" type="textarea" :rows="4"
             placeholder="详细描述商品成色、使用情况等" />
         </el-form-item>
-        <el-form-item label="商品图片（最多6张）">
+        <el-form-item :label="'商品图片（最多' + imagePolicy.maxImageCount + '张）'">
           <el-upload
             ref="uploadRef"
             v-model:file-list="fileList"
             list-type="picture-card"
             :auto-upload="false"
             multiple
-            :disabled="submitting"
-            accept="image/jpeg,image/png,image/gif"
-            :limit="MAX_IMAGE_COUNT"
+            :disabled="submitting || imagePolicyLoading"
+            :accept="imagePolicy.allowedMimeTypes.join(',')"
+            :limit="imagePolicy.maxImageCount"
             :on-change="onChange"
             :on-exceed="onExceed"
           >
             <el-icon size="20"><span style="font-size: 22px">+</span></el-icon>
           </el-upload>
-          <div class="field-tip">可同时选择多张 JPEG、PNG、GIF 图片；每张不超过5MB，总计不超过9.5MB。第一张为封面图。</div>
+          <div class="field-tip">{{ imageWarning }}。第一张为封面图。</div>
           <!-- A3：交给多模态模型看图预填标题/分类/成色 -->
           <div class="ai-upload-row">
             <el-button size="small" :loading="recognizing" @click="recognizeImage">
@@ -275,7 +293,7 @@ async function onPublish() {
           </div>
         </el-form-item>
         <div class="submit-tip">提交后进入「待审核」，管理员审核通过后会在首页展示</div>
-        <el-button type="primary" class="submit-btn" :loading="submitting" @click="onPublish">提交发布</el-button>
+        <el-button type="primary" class="submit-btn" :loading="submitting" :disabled="imagePolicyLoading" @click="onPublish">提交发布</el-button>
       </el-form>
     </el-card>
   </div>
