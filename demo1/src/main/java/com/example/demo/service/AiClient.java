@@ -39,6 +39,9 @@ public class AiClient {
     private static final Logger log = LoggerFactory.getLogger(AiClient.class);
     public static final int MAX_JSON_BYTES = 8 * 1024 * 1024;
     private final Object indexMutationLock = new Object();
+    private final Object healthLock = new Object();
+    private record HealthSnapshot(JSONObject response, long deadline) { }
+    private volatile HealthSnapshot healthSnapshot;
     private static final int MAX_CSV_BYTES = 16 * 1024 * 1024;
     private static final int MAX_EVENT_CHARS = 128 * 1024;
     private static final int MAX_STREAM_CHARS = 2 * 1024 * 1024;
@@ -170,12 +173,26 @@ public class AiClient {
         return invoke("POST", path, body, JSON_TIMEOUT);
     }
 
-    /** Probe authenticated endpoint: public /health cannot detect credential mismatch. */
+    /** Probe authenticated endpoint: public /health cannot detect credential mismatch.
+     * This contains only service readiness, never user state. Cache even failure
+     * briefly and coalesce concurrent misses, preventing an upstream stampede. */
     public JSONObject health() {
-        try {
-            return invoke("GET", "/ai/health", null, Duration.ofSeconds(4));
-        } catch (RequestFailure e) {
-            return null;
+        HealthSnapshot cached=healthSnapshot;
+        if(cached!=null && System.nanoTime()-cached.deadline()<0) return cached.response();
+        synchronized(healthLock) {
+            cached=healthSnapshot;
+            if(cached!=null && System.nanoTime()-cached.deadline()<0) return cached.response();
+            JSONObject response=null;
+            try {
+                response=invoke("GET", "/ai/health", null, Duration.ofSeconds(4));
+            } catch (RequestFailure e) {
+                // An unavailable probe must not retain a previous success.
+            }
+            boolean ready=response!=null && "ok".equals(response.getString("status")) &&
+                    Boolean.TRUE.equals(response.getBoolean("ready"));
+            long ttl=Duration.ofSeconds(ready?15:5).toNanos();
+            healthSnapshot=new HealthSnapshot(response,System.nanoTime()+ttl);
+            return response;
         }
     }
 

@@ -1,7 +1,9 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
-import request, { streamResponse, AI_TIMEOUT } from '../api'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { streamResponse, AI_TIMEOUT } from '../api'
 import { readSse } from '../utils/sse.js'
+import { normalizeKnowledgeSources, completeKnowledgeSources } from '../utils/knowledgeSources.js'
+import { aiHealth } from '../utils/aiHealth.js'
 import { avatarUrl } from '../avatars'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { looksPersonal } from '../composables/usePersonalContext'
@@ -9,6 +11,7 @@ import { looksPersonal } from '../composables/usePersonalContext'
 const currentUser = useCurrentUser()
 
 const emit = defineEmits(['go-home', 'close'])
+const props = defineProps({ visible: {type:Boolean,default:false} })
 
 // 一条消息的完整形态：
 // { type, text, goods, sources, mode, refused, confidence, hint, safetyTip, streaming }
@@ -313,7 +316,7 @@ function handleEvent(payload, target) {
   if (kind === 'meta') {
     // meta 先到：先把"依据来源"渲染出来，不等正文
     target.personal = target.personal || payload.personal === true
-    target.sources = target.personal ? [] : payload.sources || []
+    target.sources = target.personal ? [] : normalizeKnowledgeSources(payload.sources)
     target.refused = !!payload.refused
     target.confidence = payload.confidence || 0
     target.safetyTip = payload.safetyTip || ''
@@ -327,6 +330,7 @@ function handleEvent(payload, target) {
   } else if (kind === 'done') {
     target.personal = target.personal || payload.personal === true || ['personal','personal_unavailable'].includes(payload.mode)
     target.mode = payload.mode || ''
+    if (target.personal || payload.refused) target.sources = []
     // 兜底：万一 delta 全丢了，用 done.answer 补上
     if (!target.text && !(currentTw && currentTw.pending()) && payload.answer) target.text = payload.answer
     // 正文长度在这之后还会变（补齐 / 兜底文案），必须再滚一次
@@ -368,8 +372,18 @@ async function sendMessage() {
       target.text = target.mode === 'personal_unavailable'
         ? '暂时无法可靠获取个人数据，请在个人中心或订单页查看。'
         : '回复未完整返回，请稍后重试。'
-      aiOnline.value = false
-      aiReason.value = '回复中断或未完成'
+      if (result.error?.status === 429 && !target.personal) {
+        target.text = '请求过于频繁，请稍后重试。'
+        healthSequence++
+        aiOnline.value = null
+        aiLimited.value = true
+        aiReason.value = '请求受到限流，服务状态待确认'
+      } else {
+        healthSequence++
+        aiOnline.value = false
+        aiLimited.value = false
+        aiReason.value = '回复中断或未完成'
+      }
       // A complete public health check can restore this state; no model request is made.
       return
     }
@@ -378,10 +392,18 @@ async function sendMessage() {
     if (!mounted || run !== activeRequest) return
     target.text = result.answer || '暂未获得有效回答，请稍后重试。'
     target.mode = result.mode || 'extractive'
+    target.refused = !!result.payload?.refused
+    target.sources = completeKnowledgeSources(result, target.sources, {
+      personal:target.personal, refused:target.refused
+    })
     if (result.ok && !result.personal) {
+      healthSequence++
+      aiLimited.value = false
       aiOnline.value = true
       aiReason.value = ''
     } else if (target.mode === 'unavailable') {
+      healthSequence++
+      aiLimited.value = false
       aiOnline.value = false
       aiReason.value = '服务暂不可用'
     }
@@ -400,7 +422,14 @@ async function sendMessage() {
         : e.status === 403 ? '暂时无法执行此请求，请检查账号状态。'
         : looksPersonal(text) ? '暂时无法可靠处理个人数据，请在个人中心或订单页查看。'
         : timedOut ? '回答超时，请稍后重试。' : '未能完整返回回答，请稍后重试。'
-      if (!e.status || e.status >= 500) {
+      if (e.status === 429) {
+        healthSequence++
+        aiLimited.value = true
+        aiOnline.value = null
+        aiReason.value = '请求受到限流，服务状态待确认'
+      } else if (!e.status || e.status >= 500) {
+        healthSequence++
+        aiLimited.value = false
         aiOnline.value = false
         aiReason.value = timedOut ? '响应超时' : '连接或流式响应异常'
       }
@@ -460,26 +489,27 @@ function modeLabel(mode) {
 const aiOnline = ref(null)
 const aiReason = ref('')
 const aiMode = ref('')
+const aiLimited = ref(false)
+const aiChecking = ref(false)
 let healthSequence = 0
 async function probeAi() {
+  if (!props.visible || aiChecking.value) return
   const run = ++healthSequence
-  aiOnline.value = null
-  aiReason.value = ''
+  aiChecking.value = true
   try {
-    const { data } = await request.get('/ai/health', { timeout: 5000 })
+    const result = await aiHealth.check()
     if (!mounted || run !== healthSequence) return
-    aiOnline.value = data?.ready === true && data?.available === true
-    aiMode.value = data?.embedding?.mode || ''
-    if (!aiOnline.value) aiReason.value = '服务暂未就绪'
-  } catch {
-    if (!mounted || run !== healthSequence) return
-    aiOnline.value = false
-    aiReason.value = '无法连接 AI 服务'
+    aiOnline.value = result.state === 'ready' ? true : result.state === 'unavailable' ? false : null
+    aiLimited.value = result.state === 'limited'
+    aiMode.value = result.mode
+    aiReason.value = result.reason
+  } finally {
+    aiChecking.value = false
   }
 }
+watch(() => props.visible, visible => { if (visible) probeAi() }, { immediate:true })
 
 onMounted(() => {
-  probeAi()
   addMessage('ai', '你好，我是校园小助手 🎓 想找什么宝贝？也可以问我平台规则，比如“怎么退款”。')
 })
 onUnmounted(() => {
@@ -499,7 +529,7 @@ onUnmounted(() => {
       <div>
         <div class="bot-name">校园小助手</div>
         <div class="bot-status">
-          {{ aiOnline === null ? "检测服务状态…" : aiOnline ? (aiMode === "tfidf" ? "可用 · 词项匹配检索" : aiMode === "vector" ? "可用 · 语义检索" : "AI 服务可用") : "服务暂不可用" }}
+          {{ aiLimited ? "检测暂受限" : aiOnline === null ? (aiChecking ? "检测服务状态…" : "状态待确认") : aiOnline ? (aiMode === "tfidf" ? "可用 · 词项匹配检索" : aiMode === "vector" ? "可用 · 语义检索" : "AI 服务可用") : "服务暂不可用" }}
           <span class="stream-badge">SSE 流式</span>
         </div>
       </div>
@@ -511,12 +541,12 @@ onUnmounted(() => {
 
     <!-- 只在离线时出现的一条极细状态条。历史消息里的离线提示会长期留在
      localStorage，光看那些没法判断「现在还能不能用」，所以给一个实时信号。 -->
-    <div v-if="aiOnline === false" class="ai-offline-bar">
-      <span>AI 服务未完成响应</span>
+    <div v-if="aiReason" class="ai-offline-bar" role="status">
+      <span>{{ aiLimited ? '检测暂受限，并非服务离线' : aiOnline === false ? 'AI 服务未完成响应' : '服务状态待确认' }}</span>
       <el-tooltip v-if="aiReason" :content="aiReason" placement="bottom">
         <span class="ai-offline-reason">{{ aiReason }}</span>
       </el-tooltip>
-      <el-button text size="small" @click="probeAi">重新检测</el-button>
+      <el-button text size="small" :loading="aiChecking" @click="probeAi">重新检测</el-button>
     </div>
 
     <div ref="chatBodyRef" class="chat-body" @scroll.passive="onBodyScroll">
@@ -562,6 +592,17 @@ onUnmounted(() => {
                已经有一份；这里只在"流式中途就已渲染完整"时才有意义 —— 实际做法是
                检测正文是否已含 hint，避免同一个提示显示两遍（实测确实重复了）。 -->
           <div v-if="msg.hint && !msg.text.includes(msg.hint)" class="hint-box">💡 {{ msg.hint }}</div>
+
+          <section v-if="msg.type === 'ai' && !msg.streaming && !msg.personal && !msg.refused && msg.sources.length"
+            class="knowledge-sources" aria-label="检索参考资料">
+            <div class="knowledge-heading">检索参考资料（{{ msg.sources.length }}）</div>
+            <details v-for="source in msg.sources" :key="source.id" class="knowledge-source">
+              <summary>{{ source.title }} · {{ source.source }}</summary>
+              <p v-if="source.snippet">{{ source.snippet }}</p>
+              <p class="knowledge-id">条目编号：{{ source.id }}<span v-if="source.updated"> · 更新：{{ source.updated }}</span></p>
+            </details>
+            <div class="knowledge-note">以上为本次检索到的知识条目，不代表逐句核验。</div>
+          </section>
 
           <div v-if="msg.goods && msg.goods.length" class="goods-cards">
             <div v-for="g in msg.goods" :key="g.id" class="goods-card" @click="viewGoods(g)">
@@ -789,6 +830,13 @@ onUnmounted(() => {
   border: 1px solid #dde5ff;
   border-radius: 10px;
 }
+.knowledge-sources { margin-top: 8px; border: 1px solid #dedfe4; border-radius: 8px; padding: 8px 10px; background: #fff; color: #40444b; font-size: 12px; overflow-wrap: anywhere; }
+.knowledge-heading { font-weight: 600; margin-bottom: 5px; }
+.knowledge-source { border-top: 1px solid #ececf0; padding: 5px 0; }
+.knowledge-source summary { cursor: pointer; color: #26466f; line-height: 1.5; }
+.knowledge-source summary:focus-visible { outline: 2px solid #26466f; outline-offset: 2px; }
+.knowledge-source p { margin: 4px 0; white-space: pre-wrap; }
+.knowledge-id, .knowledge-note { color: #565d69; }
 .goods-cards { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
 .goods-card {
   background: #fff;

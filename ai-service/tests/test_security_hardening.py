@@ -103,11 +103,15 @@ def test_personal_snapshot_is_deterministic_and_has_no_kb_fallback(client, monke
 
 def test_model_unexpected_stream_failure_replaces_partial_answer(client, monkeypatch):
     from app.llm import llm
+    from app.deps import knowledge
+    from app.retrieval import Hit
+    source=Hit(id="G001",title="商品编辑步骤",content="进入个人中心后选择商品编辑。",source="测试",shard="guides",confidence=0.99)
+    monkeypatch.setattr(knowledge,"search",lambda *a,**kw:([source],{}))
     def fail(_prompt):
-        yield "sensitive partial error"
+        yield "sensitive partial error in a long enough simulated model stream"
         raise RuntimeError("http://internal:8000 SECRET")
     monkeypatch.setattr(llm, "stream", fail)
-    ev = events(client.post("/ai/chat/stream", json={"question":"怎么退款"}))
+    ev = events(client.post("/ai/chat/stream", json={"question":"怎么编辑商品"}))
     err = next(e for e in ev if e["event"] == "error")
     assert ev[-1]["mode"] == "extractive" and ev[-1]["answer"] == err["text"]
     assert "internal:8000" not in str(ev) and "SECRET" not in str(ev)

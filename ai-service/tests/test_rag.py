@@ -276,15 +276,18 @@ def test_sse_stream_midway_llm_failure_replaces_body(client, monkeypatch):
 
     from app.llm import LLMUnavailable
     from app.routers import chat_stream
+    from app.retrieval import Hit
+    source=Hit(id="G001",title="商品编辑步骤",content="进入个人中心后选择商品编辑。",source="测试",shard="guides",confidence=0.99)
+    monkeypatch.setattr(chat_stream.knowledge,"search",lambda *a,**kw:([source],{}))
 
     def fake_stream(prompt):
-        yield "退款需要先"
-        yield "联系卖家"            # 这两段已经推给前端了，收不回来
+        yield "这是此前已经发送给用户的片段。此次测试模拟模型传输失败。"
+        yield "请进入页面进行后续操作。"            # 这两段已经推给前端了，收不回来
         raise LLMUnavailable("连接中断")
 
     monkeypatch.setattr(chat_stream.llm, "stream", fake_stream)
 
-    resp = client.post("/ai/chat/stream", json={"question": "怎么退款"})
+    resp = client.post("/ai/chat/stream", json={"question": "怎么编辑商品"})
     events = [json.loads(line.strip()[5:]) for line in resp.text.splitlines()
               if line.strip().startswith("data:")]
     kinds = [e["event"] for e in events]
@@ -296,7 +299,7 @@ def test_sse_stream_midway_llm_failure_replaces_body(client, monkeypatch):
     done = events[-1]
     assert done["event"] == "done"
     assert done["answer"] == err["text"], "done.answer 应与 error 的替代正文一致"
-    assert "退款需要先" not in done["answer"], "半截模型文本不能残留进最终答案"
+    assert "这是此前已经发送" not in done["answer"], "半截模型文本不能残留进最终答案"
     assert "delta" not in kinds[kinds.index("error"):], \
         "error 之后不能再补 delta（会粘在替换正文后面）"
 

@@ -44,6 +44,8 @@ class AuthBoundaryMvcTest {
         @GetMapping("/api/goods/mine") Map<String,Object> mine(){return Map.of("actor",AuthContext.requireUserId());}
         @GetMapping("/api/goods/{id}") Map<String,Object> item(){return Map.of("ok",true);}
         @PostMapping("/api/ai/chat") Map<String,Object> ai(){return Map.of("ok",true);}
+        @GetMapping("/api/ai/health") Map<String,Object> health(){return Map.of("ok",true);}
+        @GetMapping("/api/ai/search") Map<String,Object> search(){return Map.of("ok",true);}
     }
     @BeforeEach void setup() {
         usersData=new ConcurrentHashMap<>();active=new ConcurrentHashMap<>();
@@ -155,6 +157,15 @@ class AuthBoundaryMvcTest {
         assertEquals(429,login("student1",STRONG).getResponse().getStatus());
         for(int i=0;i<20;i++)mvc.perform(post("/api/ai/chat").cookie(session(2)).header("X-CSRF-Guard","1")).andExpect(status().isOk());
         mvc.perform(post("/api/ai/chat").cookie(session(2)).header("X-CSRF-Guard","1")).andExpect(status().isTooManyRequests());
+    }
+    @Test void healthHasIndependentBoundedQuotaAndNeverDrainsSharedIpSearch() throws Exception {
+        for(int i=0;i<120;i++) mvc.perform(get("/api/ai/health")).andExpect(status().isOk());
+        mvc.perform(get("/api/ai/health")).andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"));
+        // Even after an exhausted health budget, preserve all original search admissions.
+        for(int i=0;i<180;i++) mvc.perform(get("/api/ai/search")).andExpect(status().isOk());
+        mvc.perform(get("/api/ai/search")).andExpect(status().isTooManyRequests());
+        mvc.perform(post("/api/ai/chat").header("X-CSRF-Guard","1")).andExpect(status().isOk());
     }
     @Test void submitIdentityOnlyCreatesPendingAndNotVerified() throws Exception {
         mvc.perform(post("/api/user/verify").cookie(session(1)).header("X-CSRF-Guard","1")

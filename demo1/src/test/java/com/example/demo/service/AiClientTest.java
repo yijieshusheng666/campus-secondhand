@@ -61,6 +61,30 @@ class AiClientTest {
         assertTrue(client.health().getBooleanValue("ready"));
     }
 
+    @Test void healthCoalescesCallsAndBrieflyCachesSuccessAndFailure() throws Exception {
+        var probes=new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/ai/health", exchange -> {
+            probes.incrementAndGet();
+            reply(exchange, 200, "application/json", "{\"status\":\"ok\",\"ready\":true}");
+        });
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            var callers=new java.util.ArrayList<java.util.concurrent.Future<Boolean>>();
+            for(int i=0;i<16;i++) callers.add(pool.submit(() -> client.health().getBooleanValue("ready")));
+            for(var call:callers) assertTrue(call.get(8,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1,probes.get());
+        } finally {pool.shutdownNow();}
+        server.removeContext("/ai/health");
+        server.createContext("/ai/health", exchange -> {
+            probes.incrementAndGet();
+            reply(exchange,503,"application/json","{}");
+        });
+        try(var failed=new AutoCloseableClient(new AiClient("http://127.0.0.1:"+server.getAddress().getPort(),
+                "internal-test-secret-at-least-32-chars"))) {
+            assertNull(failed.client.health());assertNull(failed.client.health());
+            assertEquals(2,probes.get(),"Failure must not stampede upstream");
+        }
+    }
     @Test void noConfiguredTokenFailsClosedAndUpstreamErrorIsSanitized() {
         server.createContext("/ai/ops/kb/entries", e -> reply(e, 429, "application/json", "{\"detail\":\"private:8000\\npassword\"}"));
         AiClient.RequestFailure failure = assertThrows(AiClient.RequestFailure.class,

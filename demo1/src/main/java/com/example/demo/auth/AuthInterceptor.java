@@ -78,7 +78,14 @@ public class AuthInterceptor implements AsyncHandlerInterceptor {
 
         if(initial) {
             int retry=0;
-            if(path.startsWith("/api/ai/") || path.equals("/api/recommend")) {
+            if(read && path.equals("/api/ai/health")) {
+                // Health is cheap, cached and public; it must not drain the business
+                // (search/price/ops) budget on a shared campus NAT. Keep a distinct
+                // bounded global/IP admission guard instead of exempting it.
+                Duration five=Duration.ofMinutes(5);
+                retry=rate.acquireAll(new RequestRateLimiter.Limit("ai-health:global",1500,five),
+                        new RequestRateLimiter.Limit("ai-health:ip:"+ip,120,five));
+            } else if(path.startsWith("/api/ai/") || path.equals("/api/recommend")) {
                 boolean expensive=EXPENSIVE_AI.contains(path);
                 String bucket=expensive?"ai-expensive":"ai-light";
                 // Global cap complements per-IP and per-user budgets when many accounts are used.

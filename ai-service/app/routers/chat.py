@@ -13,7 +13,8 @@ from app.personal import is_personal_question, answer_personal
 
 from app.config import settings
 from app.deps import knowledge
-from app.llm import LLMUnavailable, llm
+from app.llm import llm
+from app.financial_policy import FINANCIAL_BOUNDARY, financial_text, public_evidence
 from app.observability import record_event, trace_span
 from app.prompts import (
     RAG_QA,
@@ -76,30 +77,38 @@ def _sources(hits) -> list[dict]:
     ]
 
 
-def _compose(question: str, hits, trace, trace_id: str, top_k: int, history=None) -> dict:
+def _compose(question: str, hits, trace, trace_id: str, top_k: int, history=None, retrieval_failed=False) -> dict:
     """置信度判定 + 生成 + 合规后处理。"""
-    # 置信度低于阈值强制拒答，不强行生成（需求 §2.1.3）
-    refused = (not hits) or hits[0].confidence < settings.refuse_threshold
-    if refused:
-        logger.info("[%s] 拒答，最高置信度=%s 阈值=%s", trace_id,
-                    hits[0].confidence if hits else 0, settings.refuse_threshold)
+    # Retrieval confidence and financial domain authority are separate. An
+    # administrator or a model cannot introduce real monetary capabilities.
+    hits = [hit for hit in hits if hit.confidence >= settings.refuse_threshold]
+    hits, financial, boundary_only = public_evidence(question, hits[:top_k], history)
+    refused = not hits and not boundary_only
+    safety = pick_safety_tip(question, financial)
+    hint = "" if boundary_only else pick_fuzzy_hint(question)
+    if boundary_only:
+        answer, mode = FINANCIAL_BOUNDARY, "rule"
+    elif retrieval_failed:
+        answer, mode = "知识检索暂时不可用，请稍后重试。", "unavailable"
+    elif refused:
+        logger.info("[%s] 拒答：缺少可信相关知识", trace_id)
         answer, mode = REFUSAL_ANSWER, "refused"
+    elif financial:
+        answer, mode = build_structured_answer(hits), "extractive"
     else:
-        hits = [hit for hit in hits if hit.confidence >= settings.refuse_threshold]
         try:
             answer = llm.generate(RAG_QA.format(
-                context=build_context(hits[:top_k]), question=prompt_data(question),
+                context=build_context(hits), question=prompt_data(question),
                 history=build_history_block(history)))
+            if financial_text(answer):
+                raise ValueError("Unexpected financial model output")
             mode = "api"
         except Exception:
-            answer = build_structured_answer(hits[:top_k])
+            answer = build_structured_answer(hits)
             mode = "extractive"
-
-    safety = pick_safety_tip(question)
-    hint = pick_fuzzy_hint(question)
-    if safety:
+    if safety and safety not in answer:
         answer = f"{answer}\n\n{safety}"
-    if hint and not refused:
+    if hint and not refused and not boundary_only:
         answer = f"{answer}\n\n💡 {hint}"
 
     result = {
@@ -109,7 +118,7 @@ def _compose(question: str, hits, trace, trace_id: str, top_k: int, history=None
         "confidence": hits[0].confidence if hits else 0.0,
         # 拒答时不下发来源，与非流式的 chat_stream 保持一致：置信度没过线的召回项
         # 挂上去会让用户误以为"平台就是这么规定的"，反而制造误导。
-        "sources": _sources(hits[:top_k]) if not refused else [],
+        "sources": _sources(hits) if not refused else [],
         "traceId": trace_id,
     }
     if safety:
@@ -140,7 +149,12 @@ def chat(req: ChatRequest, x_operator: str | None = Header(None, alias="X-Operat
         return {**result, "personal": True, "sources": [], "confidence": 0.0}
 
     with trace_span("chat") as span:
-        hits, trace = knowledge.search(question, history=history, top_k=top_k)
+        retrieval_failed = False
+        try:
+            hits, trace = knowledge.search(question, history=history, top_k=top_k)
+        except Exception as exc:
+            logger.warning("Retrieval failed: %s", type(exc).__name__)
+            hits, trace, retrieval_failed = [], {}, True
         span.update({
             "intents": trace.get("intents"),
             "seasons": trace.get("seasons"),
@@ -152,4 +166,4 @@ def chat(req: ChatRequest, x_operator: str | None = Header(None, alias="X-Operat
         })
         trace_id = span.trace_id
 
-    return _compose(question, hits, trace, trace_id, top_k, history=history)
+    return _compose(question, hits, trace, trace_id, top_k, history=history, retrieval_failed=retrieval_failed)

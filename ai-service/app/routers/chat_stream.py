@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from app.config import settings
 from app.deps import knowledge
 from app.llm import llm
+from app.financial_policy import FINANCIAL_BOUNDARY, FinancialOutputGuard, public_evidence
 from app.observability import record_event
 from app.personal import answer_personal, is_personal_question
 from app.routers.chat import ChatRequest, _sources
@@ -53,9 +54,8 @@ async def chat_stream(req: ChatRequest, x_operator: str | None = Header(None, al
         trace_id = uuid.uuid4().hex[:12]
         personal = bool(req.personal_request or req.personal_context or is_personal_question(question, history))
         hits, trace = [], {}
-        safety = "" if personal else pick_safety_tip(question)
+        safety = ""
         hint = "" if personal else pick_fuzzy_hint(question)
-        suffix = ("\n\n" + safety if safety else "") + ("\n\n💡 " + hint if hint else "")
         retrieval_ms = 0
         result = None
         if not question:
@@ -71,26 +71,40 @@ async def chat_stream(req: ChatRequest, x_operator: str | None = Header(None, al
                 logger.warning("Retrieval failed: %s", type(exc).__name__)
                 result = {"mode": "unavailable", "refused": True, "answer": "知识检索暂时不可用，请稍后重试。"}
             retrieval_ms = (time.perf_counter() - start) * 1000
-            if result is None and (not hits or hits[0].confidence < settings.refuse_threshold):
-                result = {"mode": "refused", "refused": True,
-                          "answer": REFUSAL_ANSWER + ("\n\n💡 " + hint if hint else "")}
+            # Identical authority policy to the synchronous endpoint.
+            hits, financial, boundary_only = public_evidence(question, [
+                hit for hit in hits if hit.confidence >= settings.refuse_threshold
+            ][:top_k], history)
+            safety = pick_safety_tip(question, financial)
+            if boundary_only:
+                hint = ""
+                result = {"mode": "rule", "refused": False, "answer": FINANCIAL_BOUNDARY}
+            elif result is None and not hits:
+                result = {"mode": "refused", "refused": True, "answer": REFUSAL_ANSWER}
+            elif result is None and financial:
+                result = {"mode": "extractive", "refused": False, "answer": build_structured_answer(hits)}
         refused = bool(result and result["refused"])
         confidence = hits[0].confidence if hits else 0.0
         digest = _retrieval_digest(trace, hits, retrieval_ms)
-        if result is None:
-            hits = [hit for hit in hits if hit.confidence >= settings.refuse_threshold]
+        sources = _sources(hits) if not refused and not personal else []
+        suffix = ("\n\n" + safety if safety else "") + ("\n\n💡 " + hint if hint and not refused else "")
         yield _sse({"event": "meta", "traceId": trace_id, "refused": refused,
                     "confidence": confidence, "retrieval": digest, "personal": personal,
-                    "sources": _sources(hits[:top_k]) if not refused and not personal else [],
-                    "safetyTip": safety, "hint": hint})
+                    "sources": sources, "safetyTip": safety, "hint": hint})
 
         if result is not None:
             mode, answer = result["mode"], result["answer"]
+            if not personal and mode != "rule":
+                if safety and safety not in answer:
+                    answer += "\n\n" + safety
+                if hint and mode != "unavailable":
+                    answer += "\n\n💡 " + hint
             async for event in _pieces(answer):
                 yield event
         else:
             mode = "api"
             answer = ""
+            guard = FinancialOutputGuard()
             prompt = RAG_QA.format(context=build_context(hits[:top_k]), question=prompt_data(question),
                                    history=build_history_block(history))
             iterator = None
@@ -105,10 +119,16 @@ async def chat_stream(req: ChatRequest, x_operator: str | None = Header(None, al
                     piece = await asyncio.to_thread(next_piece)
                     if piece is None:
                         break
-                    if not isinstance(piece, str) or len(answer) + len(piece) > 12000:
+                    if not isinstance(piece, str) or len(guard.text) + len(piece) > 12000:
                         raise ValueError("Invalid model output")
-                    answer += piece
-                    yield _sse({"event": "delta", "text": piece})
+                    checked = guard.feed(piece)
+                    if checked:
+                        answer += checked
+                        yield _sse({"event": "delta", "text": checked})
+                tail = guard.finish()
+                if tail:
+                    answer += tail
+                    yield _sse({"event": "delta", "text": tail})
                 if not answer.strip():
                     raise ValueError("Empty model output")
             except Exception as exc:
@@ -141,7 +161,7 @@ async def chat_stream(req: ChatRequest, x_operator: str | None = Header(None, al
             except Exception as exc:
                 logger.warning("Telemetry unavailable: %s", type(exc).__name__)
         yield _sse({"event": "done", "traceId": trace_id, "mode": mode, "refused": refused,
-                    "answer": answer, "confidence": confidence, "personal": personal,
+                    "answer": answer, "confidence": confidence, "personal": personal, "sources": sources,
                     "hitIds": [h.id for h in hits] if not refused else [], "retrieval": digest,
                     "safetyTip": safety, "hint": hint})
 
