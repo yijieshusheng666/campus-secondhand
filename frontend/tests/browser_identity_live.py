@@ -174,7 +174,7 @@ def main():
             expect(student_dialog.get_by_text("人工核验通过", exact=True)).to_be_visible()
             assert real_name not in student_dialog.inner_text()
             writes = []
-            student.on("request", lambda r: writes.append(urlparse(r.url).path) if r.request.method == "POST" and urlparse(r.url).path.endswith("/verification/withdraw") else None)
+            student.on("request", lambda r: writes.append(urlparse(r.url).path) if r.method == "POST" and urlparse(r.url).path.endswith("/verification/withdraw") else None)
             button(student_dialog, "撤回当前身份核验").click()
             button(messagebox(student), "保留认证").click()
             badge(student, "已实名")
@@ -213,7 +213,7 @@ def main():
             expect(student_dialog.get_by_text("不会保存为账号地址", exact=False)).to_be_visible()
             address = "隔离测试地址" + name
             address_posts = []
-            student.on("request", lambda r: address_posts.append(urlparse(r.url).path) if r.request.method in ("POST", "PUT", "PATCH", "DELETE") else None)
+            student.on("request", lambda r: address_posts.append(urlparse(r.url).path) if r.method in ("POST", "PUT", "PATCH", "DELETE") else None)
             student_dialog.get_by_placeholder("收货人").fill("隔离测试")
             student_dialog.get_by_placeholder("联系电话").fill("012-3456")
             student_dialog.get_by_placeholder("详细地址").fill(address)
