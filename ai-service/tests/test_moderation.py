@@ -53,7 +53,13 @@ def test_moderate_endpoint_uses_rule_mode(client):
 
 def test_vision_reports_unavailable_without_model(client):
     """A3 依赖多模态模型；未配置时要如实返回不可用，而不是报错。"""
-    resp = client.post("/ai/vision", json={"image": "aGVsbG8=", "mime": "image/jpeg"})
+    import base64
+    import io
+    from PIL import Image
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(buffer, "PNG")
+    valid = base64.b64encode(buffer.getvalue()).decode()
+    resp = client.post("/ai/vision", json={"image": valid, "mime": "image/png"})
     assert resp.status_code == 200
     body = resp.json()
     assert body["available"] is False

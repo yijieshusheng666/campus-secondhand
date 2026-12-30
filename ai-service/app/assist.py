@@ -6,8 +6,19 @@
 
 import re
 
-# 价格：抓「300」「300元」「¥300」「300 块」等写法
-PRICE_RE = re.compile(r"(?:¥|￥)?\s?(\d{1,6}(?:\.\d{1,2})?)\s?(?:元|块钱|块)?")
+# Currency requires evidence: an explicit symbol/unit, or a bounded monetary
+# expression such as “最低 280，”. Bare numbers in dates/times, model IDs,
+# quantities, room numbers and condition ratings are not monetary entities.
+_AMOUNT = r"\d{1,6}(?:\.\d{1,2})?"
+_AMOUNT_END = r"(?![0-9A-Za-z_.])"
+_BARE_END = r"(?=\s*(?:$|[，。！？、；,;?!]|左右|以内|以上|以下|可以|成交|能行|行吗|吧|吗|呢|出吗|卖吗))"
+PRICE_RE = re.compile(
+    rf"(?:[¥￥]\s*(?P<symbol>{_AMOUNT}){_AMOUNT_END}|"
+    rf"(?<![0-9A-Za-z_.])(?P<unit>{_AMOUNT})\s*(?:元|块钱|块{_BARE_END})|"
+    rf"(?:最低价?|报价|标价|售价|价格|预算|出价|议价到|卖价)\s*[:：]?\s*(?:为|是)?\s*(?P<context>{_AMOUNT}){_AMOUNT_END}{_BARE_END})"
+)
+_PRICE_REPLY = re.compile(rf"^\s*(?P<amount>{_AMOUNT}){_AMOUNT_END}\s*(?:吧|可以|行)?[。！？!?]?\s*$")
+_PRICE_QUESTION = re.compile(r"多少钱|价格|报价|便宜|预算|最低价?|标价|几元|几块钱|出价")
 # 时间词与地点词，用于识别「见面约定」
 TIME_WORDS = ("今天", "明天", "后天", "今晚", "上午", "中午", "下午", "晚上",
               "周末", "周一", "周二", "周三", "周四", "周五", "周六", "周日",
@@ -21,19 +32,28 @@ def _contents(messages: list[dict]) -> list[str]:
 
 
 def extract_prices(texts: list[str], limit: int = 3) -> list[str]:
-    """从对话里抽出出现过的价格，按出现顺序去重。"""
+    """Return evidenced price mentions, in original order, deduplicated.
+
+    A bare entire reply (“280”) is admissible only immediately after a price
+    question; this is deliberately narrower than guessing every bare number.
+    """
     found: list[str] = []
+    previous = ""
     for text in texts:
-        for match in PRICE_RE.finditer(text):
-            value = match.group(1)
-            # 过滤掉明显不是价格的数字（如「95新」「42码」「8成新」）
-            tail = text[match.end():match.end() + 1]
-            if tail in ("新", "码", "成"):
-                continue
+        values = [next(v for v in match.groupdict().values() if v is not None)
+                  for match in PRICE_RE.finditer(text)]
+        if not values and _PRICE_QUESTION.search(previous):
+            bare = _PRICE_REPLY.fullmatch(text)
+            if bare:
+                values.append(bare.group("amount"))
+        for value in values:
+            if "." in value:
+                value = value.rstrip("0").rstrip(".")
             if value not in found:
                 found.append(value)
             if len(found) >= limit:
                 return found
+        previous = text
     return found
 
 
@@ -131,9 +151,23 @@ def negotiate_scripts(goods_title: str = "", goods_price=None, description: str 
             {"label": "收尾成交", "text": "那你报个最低价吧，合适我现在就下单，咱们约个时间我过去拿～"},
         ]
 
-    soft = round(price * 0.9)
-    anchor = round(price * 0.85)
-    final = round(price * 0.92)
+    # Zero is an intentional free-gift listing, not a missing price or a
+    # negotiable positive price. Never pressure the seller to lower it.
+    if price == 0:
+        return [
+            {"label": "确认赠送", "text": f"同学你好～「{title}」还在吗？看到是0元赠送，请问还可以领取吗？"},
+            {"label": "约定交接", "text": f"如果「{title}」还可以领取，我可以在方便的时间到校内约定地点自取。"},
+            {"label": "礼貌确认", "text": "感谢你的赠送！请在平台内确认领取和面交方式，我会按约定时间到场。"},
+        ]
+
+    # Keep whole-yuan quotes for ordinary prices, but preserve positive cent
+    # values for small goods rather than accidentally suggesting a free transfer.
+    def discounted(factor):
+        rounded = round(price * factor)
+        return rounded if rounded > 0 else max(0.01, round(price * factor, 2))
+
+    anchor = discounted(0.85)
+    final = discounted(0.92)
 
     return [
         {

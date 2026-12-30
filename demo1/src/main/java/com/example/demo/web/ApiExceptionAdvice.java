@@ -7,6 +7,7 @@ import org.springframework.core.task.TaskRejectedException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -51,6 +52,7 @@ public class ApiExceptionAdvice {
     }
 
     private ResponseEntity<Map<String, Object>> failure(HttpStatus status, String message) {
-        return ResponseEntity.status(status).body(ApiResponses.fail(message));
+        // Errors are JSON even when a streaming request advertises only text/event-stream.
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(ApiResponses.fail(message));
     }
 }

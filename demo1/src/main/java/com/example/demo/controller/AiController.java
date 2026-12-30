@@ -34,6 +34,9 @@ import java.util.Set;
 @RestController
 @RequestMapping("/api/ai")
 public class AiController {
+    // The Java proxy sometimes must answer without calling Python (guest or failed private snapshot).
+    // A generic login prompt must never imply that a real payout/payment capability exists.
+    private static final String SIMULATED_FUNDS_NOTICE = "安全提示：本系统仅模拟交易状态，不接收、托管、冻结或转移真实资金，不发生真实付款、退款、放款或提现，不收取真实交易费用；没有提现门槛、手续费或到账时间承诺。请勿私下转账。";
     private static final int OVER_FETCH_FACTOR = 3;
     private static final int PRICE_SAMPLE_SIZE = 12;
     private static final int MIN_PRICE_SAMPLES = 2;
@@ -55,7 +58,10 @@ public class AiController {
 
     @ExceptionHandler(AiClient.RequestFailure.class)
     public ResponseEntity<Map<String, Object>> aiFailure(AiClient.RequestFailure failure) {
-        ResponseEntity.BodyBuilder response = ResponseEntity.status(failure.getStatus());
+        // Failures before the SSE response starts must have an explicit safe JSON representation.
+        // The client sends Accept:text/event-stream, which otherwise prevents conversion of a Map.
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(failure.getStatus())
+                .contentType(MediaType.APPLICATION_JSON);
         if (failure.getStatus() == 429) response.header("Retry-After", "60");
         return response.body(Map.of("success", false, "available", false, "message", failure.getMessage()));
     }
@@ -214,8 +220,10 @@ public class AiController {
     }
 
     private static Map<String, Object> directAnswer(String answer, boolean personal) {
+        String disclosed = personal && !answer.contains(SIMULATED_FUNDS_NOTICE)
+                ? answer + "\n\n" + SIMULATED_FUNDS_NOTICE : answer;
         return Map.of("success", true, "available", !personal, "mode", personal ? "personal_unavailable" : "none",
-                "personal", personal, "refused", personal, "answer", answer, "sources", List.of());
+                "personal", personal, "refused", personal, "answer", disclosed, "sources", List.of());
     }
 
     @PostMapping("/chat/stream")
@@ -230,7 +238,7 @@ public class AiController {
                 Map<String, Object> answer = directAnswer(input.directAnswer(), input.personal());
                 AiClient.writeEvent(out, Map.of("event", "meta", "personal", input.personal(),
                         "refused", input.personal(), "sources", List.of()));
-                AiClient.writeEvent(out, Map.of("event", "delta", "text", input.directAnswer()));
+                AiClient.writeEvent(out, Map.of("event", "delta", "text", answer.get("answer")));
                 Map<String, Object> done = new LinkedHashMap<>(answer);
                 done.put("event", "done");
                 AiClient.writeEvent(out, done);

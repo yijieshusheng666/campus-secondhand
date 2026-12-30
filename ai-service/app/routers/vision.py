@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
 
@@ -19,6 +19,15 @@ class VisionRequest(BaseModel):
 @router.post("/vision")
 def vision(req: VisionRequest):
     """图片识别自动发布（A3）。未配置多模态模型时如实返回 available=false。"""
+    # Input validity is independent of provider configuration. Magic bytes alone
+    # do not prove an image is decodable; verify and load bounded real content.
+    size = raw_size(req.image)
+    if size == 0:
+        raise HTTPException(status_code=400, detail="图片数据无效")
+    if size > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=400, detail="图片超过 5MB，请压缩后再试")
+    if not validate_image(req.image, req.mime):
+        raise HTTPException(status_code=400, detail="图片格式、尺寸或 MIME 不匹配")
     if not available():
         return {
             "available": False,
@@ -26,14 +35,6 @@ def vision(req: VisionRequest):
             "message": "图片识别需要配置多模态模型（VISION_BASE_URL / VISION_API_KEY / VISION_MODEL），"
                        "当前未配置，请手动填写商品信息",
         }
-
-    size = raw_size(req.image)
-    if size == 0:
-        return {"available": False, "mode": "none", "message": "图片数据无效"}
-    if size > MAX_IMAGE_BYTES:
-        return {"available": False, "mode": "none", "message": "图片超过 5MB，请压缩后再试"}
-    if not validate_image(req.image, req.mime):
-        return {"available": False, "mode": "none", "message": "图片格式、尺寸或 MIME 不匹配"}
 
     try:
         result = recognize(req.image, req.mime)

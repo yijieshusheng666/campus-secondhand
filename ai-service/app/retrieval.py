@@ -9,7 +9,7 @@
 from dataclasses import dataclass, field
 
 from app import lexicon
-from app.bm25 import BM25Index
+from app.bm25 import BM25Index, tokenize
 from app.config import settings
 from app.embedding import embedder
 
@@ -48,6 +48,32 @@ def _is_followup(question: str) -> bool:
     if len(question) < FOLLOWUP_MAX_LEN:
         return True
     return any(word in question for word in FOLLOWUP_WORDS)
+
+
+# Relative rank is not independent evidence. Words such as “规范” or “流程”
+# describe the *kind of answer* requested, not the unknown subject itself.
+# Ignore them as topic anchors whenever the query also names a subject.
+_GENERIC_QUERY_TERMS = {"规则", "规范", "要求", "方法", "流程", "步骤", "说明", "问题", "情况", "内容", "意义", "意思"}
+
+
+def lexical_support(query: str, hits: list[str]) -> tuple[bool, float]:
+    """TF-IDF requires genuine topic coverage, measured for one actual query variant.
+
+    Distinct query terms matter: repetition cannot inflate evidence. An explicit
+    short topic can be grounded by one matching term, while long questions need
+    support for at least a third of their non-generic terms. A sole generic term
+    cannot ground an otherwise unknown subject. This gate does not apply to the
+    true embedding mode's separately calibrated absolute cosine confidence.
+    """
+    terms = set(tokenize(query))
+    matched = set(hits)
+    subject = terms - _GENERIC_QUERY_TERMS
+    relevant = subject or terms
+    if not relevant:
+        return False, 0.0
+    count = len(relevant & matched)
+    coverage = count / len(relevant)
+    return count > 0 and count * 3 >= len(relevant), coverage
 
 
 @dataclass
@@ -166,13 +192,23 @@ class HybridRetriever:
         """
         # 通道一：BM25 稀疏
         bm25_pool: dict[str, dict] = {}
+        support_by_id: dict[str, float] = {}
+        unsupported_ids: set[str] = set()
+        use_vector_ramp = embedder.mode() == "vector"
         for query in queries:
             for item in self.bm25.search(query, top_k=settings.bm25_top_k, allowed_ids=allowed):
+                supported, coverage = lexical_support(query, item["hits"])
+                if not use_vector_ramp and not supported:
+                    unsupported_ids.add(item["id"])
+                    continue
+                support_by_id[item["id"]] = max(support_by_id.get(item["id"], 0.0), coverage)
                 prev = bm25_pool.get(item["id"])
                 if prev is None or item["score"] > prev["score"]:
                     bm25_pool[item["id"]] = item
         bm25_ranked = sorted(bm25_pool.items(), key=lambda kv: -kv[1]["score"])
         trace["bm25_top"] = [(doc_id, item["score"]) for doc_id, item in bm25_ranked[:5]]
+        trace["insufficient_topic_evidence"] = sorted(unsupported_ids - bm25_pool.keys())[:20]
+        trace["topic_coverage"] = {doc_id: round(coverage, 4) for doc_id, coverage in support_by_id.items()}
 
         # 通道二：向量稠密
         vec_pool: dict[str, float] = {}
@@ -180,6 +216,10 @@ class HybridRetriever:
             for item in self.vec_search(query, settings.vec_top_k, settings.vec_min_score):
                 doc_id = str(item["id"])
                 if allowed is not None and doc_id not in allowed:
+                    continue
+                if not use_vector_ramp and doc_id not in bm25_pool:
+                    # A hash-bucket coincidence, or one generic keyword within an
+                    # unrelated subject, must not influence rank normalization.
                     continue
                 vec_pool[doc_id] = max(vec_pool.get(doc_id, 0.0), float(item["score"]))
         vec_ranked = sorted(vec_pool.items(), key=lambda kv: -kv[1])
@@ -211,7 +251,6 @@ class HybridRetriever:
 
         # 置信度算法随向量模式切换：词袋用「相对归一 × 绝对刹车」（已按 0.20 阈值标定），
         # 向量用绝对余弦斜坡（词袋的相对归一在向量模式下会饱和失效）
-        use_vector_ramp = embedder.mode() == "vector"
         trace["confidenceMode"] = "vector-ramp" if use_vector_ramp else "relative"
 
         for doc_id, rrf in fused.items():

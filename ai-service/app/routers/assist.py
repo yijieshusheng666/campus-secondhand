@@ -40,8 +40,17 @@ def summarize(req: SummarizeRequest):
                 if req.goodsTitle
                 else "未提供"
             )
+            allowed_prices = set(base.get("stats", {}).get("prices", []))
+            if req.goodsPrice is not None:
+                allowed_prices.add(assist._fmt_price(req.goodsPrice))
             prompt = SUMMARY_QA.format(goods=prompt_data(goods), transcript=prompt_data(build_transcript(messages)))
-            return {**base, "summary": llm.generate(prompt, purpose="summarize"), "mode": "api"}
+            prompt += "\n只允许引用已明确出现的货币数字：" + prompt_data("、".join(sorted(allowed_prices)) or "无")
+            prompt += "。时间、日期、房间号、数量、型号、成色不是交易价格。不得推测新的金额。"
+            generated = llm.generate(prompt, purpose="summarize")
+            if generated and set(assist.extract_prices([generated], limit=100)).issubset(allowed_prices):
+                return {**base, "summary": generated, "mode": "api"}
+            # Keep the deterministic evidence-based summary if generated text
+            # invents a monetary amount, instead of overwriting trusted facts.
         except LLMUnavailable:
             pass
 
@@ -51,11 +60,14 @@ def summarize(req: SummarizeRequest):
 @router.post("/negotiate")
 def negotiate(req: NegotiateRequest):
     """议价话术：规则模板兜底，配了 LLM 就换成模型生成。"""
+    # Gift logistics are deterministic and need no monetary negotiation model.
+    if req.goodsPrice == 0:
+        return {"scripts": assist.negotiate_scripts(req.goodsTitle, 0, req.description), "mode": "rule"}
     if llm.available():
         try:
             prompt = NEGOTIATE_QA.format(
                 goods=prompt_data(req.goodsTitle or "未提供"),
-                price=assist._fmt_price(req.goodsPrice) if req.goodsPrice else "未提供",
+                price=assist._fmt_price(req.goodsPrice) if req.goodsPrice is not None else "未提供",
                 description=prompt_data(req.description or "无"),
             )
             scripts = _parse_scripts(llm.generate(prompt, purpose="negotiate"))

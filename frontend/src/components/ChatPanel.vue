@@ -4,6 +4,7 @@ import { streamResponse, AI_TIMEOUT } from '../api'
 import { readSse } from '../utils/sse.js'
 import { normalizeKnowledgeSources, completeKnowledgeSources } from '../utils/knowledgeSources.js'
 import { aiHealth } from '../utils/aiHealth.js'
+import { MAX_CHAT_CODEPOINTS, codePointLength, chatQuestionError, chatHistoryContent } from '../utils/chatInput.js'
 import { avatarUrl } from '../avatars'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { looksPersonal } from '../composables/usePersonalContext'
@@ -17,6 +18,8 @@ const props = defineProps({ visible: {type:Boolean,default:false} })
 // { type, text, goods, sources, mode, refused, confidence, hint, safetyTip, streaming }
 const messages = ref([])
 const input = ref('')
+const questionLength = computed(() => codePointLength(input.value.trim()))
+const questionError = computed(() => chatQuestionError(input.value))
 const streaming = ref(false)
 
 const quickAsks = ['怎么退款', '怎么发布闲置', '中区在哪面交', '教材一般多少钱']
@@ -284,7 +287,10 @@ function buildHistory() {
     if (!answer || answer.type !== 'ai' || answer.streaming || !answer.text
       || message.personal || answer.personal
       || ['unavailable', 'personal_unavailable', 'incomplete', 'stopped'].includes(answer.mode)) continue
-    history.push({ role:'user', content:message.text }, { role:'assistant', content:answer.text })
+    const questionText = chatHistoryContent(message.text)
+    const answerText = chatHistoryContent(answer.text)
+    if (!questionText || !answerText) continue
+    history.push({ role:'user', content:questionText }, { role:'assistant', content:answerText })
     i++
   }
   return history.slice(-6)
@@ -303,15 +309,19 @@ function buildHistory() {
  *   done  → mode / answer / hitIds
  *   error → Java 代理在 AI 服务不可用时补发（AiClient.streamChat 的兜底）
  */
-async function askStream(text, target, signal) {
+async function askStream(text, target, signal, run, writer) {
   const body = await streamResponse('/ai/chat/stream', {
     question: text,
     history: buildHistory()
   }, { signal })
-  return readSse(body, payload => handleEvent(payload, target))
+  return readSse(body, payload => {
+    // The old transport may already have bytes buffered when the user stops or
+    // starts another request. Never let it touch the new writer or message.
+    if (mounted && run === activeRequest && !signal.aborted) handleEvent(payload, target, writer)
+  })
 }
 
-function handleEvent(payload, target) {
+function handleEvent(payload, target, writer) {
   const kind = payload.event
   if (kind === 'meta') {
     // meta 先到：先把"依据来源"渲染出来，不等正文
@@ -326,17 +336,17 @@ function handleEvent(payload, target) {
     scrollAfterRender()
   } else if (kind === 'delta') {
     // 交给打字机匀速吐出，而不是直接贴上去（见 createTypewriter 的说明）
-    if (currentTw) currentTw.push(payload.text || '')
+    writer.push(payload.text || '')
   } else if (kind === 'done') {
     target.personal = target.personal || payload.personal === true || ['personal','personal_unavailable'].includes(payload.mode)
     target.mode = payload.mode || ''
     if (target.personal || payload.refused) target.sources = []
     // 兜底：万一 delta 全丢了，用 done.answer 补上
-    if (!target.text && !(currentTw && currentTw.pending()) && payload.answer) target.text = payload.answer
+    if (!target.text && !writer.pending() && payload.answer) target.text = payload.answer
     // 正文长度在这之后还会变（补齐 / 兜底文案），必须再滚一次
     scrollAfterRender()
   } else if (kind === 'error') {
-    if (currentTw) currentTw.clear()
+    writer.clear()
     target.text = typeof payload.text === 'string' ? payload.text : ''
     target.sources = []
     target.mode = payload.mode || (payload.personal ? 'personal_unavailable' : 'unavailable')
@@ -344,11 +354,13 @@ function handleEvent(payload, target) {
 }
 
 let activeRequest = 0
+let activeTarget = null
+let activeQuestion = null
 let mounted = true
 async function sendMessage() {
   const text = input.value.trim()
   if (!text || streaming.value) return
-  if (text.length > 1000) return
+  if (chatQuestionError(text)) return
   input.value = ''
   const questionMsg = addMessage('user', text, { personal: looksPersonal(text) })
   scrollToBottom(true)
@@ -357,16 +369,19 @@ async function sendMessage() {
   const run = ++activeRequest
   streamAbort = controller
   streaming.value = true
-  currentTw = createTypewriter(target)
+  const writer = createTypewriter(target)
+  currentTw = writer
+  activeTarget = target
+  activeQuestion = questionMsg
   let timedOut = false
   const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AI_TIMEOUT)
   try {
-    const result = await askStream(text, target, controller.signal)
+    const result = await askStream(text, target, controller.signal, run, writer)
     if (!mounted || run !== activeRequest) return
     target.personal = target.personal || !!result.personal
     questionMsg.personal = target.personal
     if (!result.complete) {
-      if (currentTw) currentTw.clear()
+      writer.clear()
       target.sources = []
       target.mode = result.personal || looksPersonal(text) ? 'personal_unavailable' : 'incomplete'
       target.text = target.mode === 'personal_unavailable'
@@ -387,8 +402,8 @@ async function sendMessage() {
       // A complete public health check can restore this state; no model request is made.
       return
     }
-    if (currentTw) currentTw.endOfStream()
-    if (currentTw) await currentTw.done
+    writer.endOfStream()
+    await writer.done
     if (!mounted || run !== activeRequest) return
     target.text = result.answer || '暂未获得有效回答，请稍后重试。'
     target.mode = result.mode || 'extractive'
@@ -409,7 +424,7 @@ async function sendMessage() {
     }
   } catch (e) {
     if (!mounted || run !== activeRequest) return
-    if (currentTw) currentTw.clear()
+    writer.clear()
     target.sources = []
     if (e.name === 'AbortError' && !timedOut) {
       target.mode = 'stopped'
@@ -438,7 +453,10 @@ async function sendMessage() {
     clearTimeout(timeout)
     if (mounted && run === activeRequest) {
       questionMsg.personal = questionMsg.personal || target.personal
-      if (currentTw) { currentTw.clear(); currentTw = null }
+      writer.clear()
+      currentTw = null
+      activeTarget = null
+      activeQuestion = null
       target.streaming = false
       streaming.value = false
       streamAbort = null
@@ -448,9 +466,27 @@ async function sendMessage() {
 }
 
 function stopStreaming() {
-  if (streamAbort) {
-    streamAbort.abort()
-  }
+  if (!streaming.value || !activeTarget) return
+  const target = activeTarget
+  // A network abort cannot stop text already buffered in the typewriter. Invalidate
+  // the run BEFORE aborting, discard unshown bytes, and settle the UI immediately.
+  activeRequest++
+  streamAbort?.abort()
+  currentTw?.clear()
+  streamAbort = null
+  currentTw = null
+  if (activeQuestion) activeQuestion.personal = activeQuestion.personal || target.personal
+  activeTarget = null
+  activeQuestion = null
+  target.sources = []
+  target.hint = ''
+  target.safetyTip = ''
+  target.refused = false
+  target.mode = 'stopped'
+  target.text = target.text ? target.text + '\n（已停止，回答不完整）' : '已停止生成'
+  target.streaming = false
+  streaming.value = false
+  scrollToBottom()
 }
 
 function sendQuick(q) {
@@ -470,6 +506,8 @@ function clearHistory() {
   streamAbort = null
   currentTw?.clear()
   currentTw = null
+  activeTarget = null
+  activeQuestion = null
   streaming.value = false
   messages.value = []
   addMessage('ai', '对话已清空，有什么可以帮你的吗？')
@@ -518,6 +556,8 @@ onUnmounted(() => {
   healthSequence++
   streamAbort?.abort()
   currentTw?.clear()
+  activeTarget = null
+  activeQuestion = null
   messages.value = []
 })
 </script>
@@ -635,14 +675,17 @@ onUnmounted(() => {
       <span v-for="q in quickAsks" :key="q" class="quick-chip" @click="sendQuick(q)">{{ q }}</span>
     </div>
 
+    <div class="question-limit" :class="{ invalid: questionError }" role="status" aria-live="polite">
+      <span>{{ questionError || `${questionLength} / ${MAX_CHAT_CODEPOINTS}` }}</span>
+    </div>
     <div class="chat-input">
       <el-input
         v-model="input"
-        maxlength="1000" placeholder="输入你的问题或想要的宝贝…"
+        :aria-invalid="Boolean(questionError)" placeholder="输入你的问题或想要的宝贝…"
         @keyup.enter="sendMessage"
       />
       <el-button v-if="streaming" type="danger" @click="stopStreaming">停止</el-button>
-      <el-button v-else type="primary" @click="sendMessage">发送</el-button>
+      <el-button v-else type="primary" :disabled="!input.trim() || Boolean(questionError)" @click="sendMessage">发送</el-button>
     </div>
   </div>
 </template>
@@ -883,6 +926,8 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .quick-chip:hover { background: #ffe89a; }
+.question-limit { padding: 0 12px 3px; font-size: 12px; text-align: right; color: #565d69; }
+.question-limit.invalid { color: #a63a2d; }
 .chat-input {
   display: flex;
   gap: 10px;

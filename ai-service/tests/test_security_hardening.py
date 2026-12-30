@@ -159,8 +159,8 @@ def test_vision_actual_type_and_strict_base64(client, monkeypatch):
     Image.new("RGB",(2,2)).save(buffer,"PNG")
     encoded = base64.b64encode(buffer.getvalue()).decode()
     assert client.post("/ai/vision",json={"image":encoded,"mime":"image/png"}).json()["available"]
-    assert not client.post("/ai/vision",json={"image":encoded,"mime":"image/jpeg"}).json()["available"]
-    assert not client.post("/ai/vision",json={"image":"%%%%", "mime":"image/png"}).json()["available"]
+    assert client.post("/ai/vision",json={"image":encoded,"mime":"image/jpeg"}).status_code == 400
+    assert client.post("/ai/vision",json={"image":"%%%%", "mime":"image/png"}).status_code == 400
     assert client.post("/ai/vision",json={"image":encoded,"mime":"text/html"}).status_code == 422
 
 
